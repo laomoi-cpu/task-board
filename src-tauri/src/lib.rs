@@ -165,7 +165,9 @@ fn load_dashboard() -> Result<Dashboard, String> {
     let agents = match load_agents() {
         Ok(items) => items,
         Err(err) => {
-            errors.push(err);
+            if !is_ecodex_unavailable_error(&err) {
+                errors.push(err);
+            }
             Vec::new()
         }
     };
@@ -348,6 +350,13 @@ fn load_agents() -> Result<Vec<AgentPane>, String> {
     }
 
     Ok(agents)
+}
+
+fn is_ecodex_unavailable_error(value: &str) -> bool {
+    value.contains("failed to connect ecodex")
+        || value.contains("os error 10061")
+        || value.contains("actively refused")
+        || value.contains("积极拒绝")
 }
 
 fn load_ecodex_tail(session_id: &str, bytes: usize) -> Result<String, String> {
