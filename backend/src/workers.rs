@@ -1,5 +1,6 @@
 use crate::{
     codex::CodexAppServer,
+    sessions,
     task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore},
 };
 use anyhow::{anyhow, Context, Result};
@@ -139,7 +140,7 @@ impl WorkerManager {
             .read()
             .await
             .get(id)
-            .map(|worker| worker.codex.events(300))
+            .map(|worker| worker.events(300))
     }
 
     pub async fn send(&self, id: &str, text: String) -> Result<()> {
@@ -226,7 +227,7 @@ impl WorkerManager {
 
 impl Worker {
     fn snapshot(&self) -> WorkerSnapshot {
-        let recent_events = self.codex.events(20);
+        let recent_events = self.events(20);
         let status = classify_worker_status(self.codex.is_running(), &recent_events);
         let assigned_task_ids = self
             .assigned_task_ids
@@ -245,6 +246,34 @@ impl Worker {
             recent_events,
         }
     }
+
+    fn events(&self, limit: usize) -> Vec<String> {
+        let mut events = self.codex.events(limit);
+        if let Some(session_id) = self.codex.session_id() {
+            if let Ok(session_events) = sessions::read_session_events(&session_id, limit) {
+                if !session_events.is_empty() {
+                    events.retain(|event| {
+                        !event.starts_with("User: ")
+                            && !event.starts_with("Assistant: ")
+                            && !event.starts_with("Status: ")
+                    });
+                }
+                events.extend(session_events);
+            }
+        }
+        dedupe_events(events, limit)
+    }
+}
+
+fn dedupe_events(events: Vec<String>, limit: usize) -> Vec<String> {
+    let mut deduped = Vec::new();
+    for event in events {
+        if deduped.last() != Some(&event) {
+            deduped.push(event);
+        }
+    }
+    let skip = deduped.len().saturating_sub(limit);
+    deduped.into_iter().skip(skip).collect()
 }
 
 fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> String {
