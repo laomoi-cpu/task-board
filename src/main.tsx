@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   Activity,
   AlertTriangle,
+  Bot,
   CheckCircle2,
   Clock,
   FileText,
@@ -112,6 +113,16 @@ type WorktreeJobSnapshot = {
   result?: LaunchWorktreeResult | null;
 };
 
+type CodexAppServerLabSnapshot = {
+  sessionId?: string | null;
+  cwd: string;
+  pid: number;
+  running: boolean;
+  startedAtMs: number;
+  eventCount: number;
+  events: string[];
+};
+
 const REFRESH_MS = 30_000;
 const WORKTREE_OPTIONS: WorktreeName[] = ["mgame3", "mgame4", "mgame5", "mgame6"];
 const IN_PROGRESS = "进行中";
@@ -126,6 +137,7 @@ function App() {
   const [historyTask, setHistoryTask] = React.useState<DashboardTask | null>(null);
   const [deletingTaskId, setDeletingTaskId] = React.useState<number | null>(null);
   const [worktreeDialogOpen, setWorktreeDialogOpen] = React.useState(false);
+  const [appServerLabOpen, setAppServerLabOpen] = React.useState(false);
   const [launchingTarget, setLaunchingTarget] = React.useState<WorktreeName | null>(null);
   const [worktreeJob, setWorktreeJob] = React.useState<WorktreeJobSnapshot | null>(null);
 
@@ -232,6 +244,9 @@ function App() {
           <button className="icon-button" onClick={() => setWorktreeDialogOpen(true)} title="新建 worktree 并启动 ecodex">
             <Plus size={18} />
           </button>
+          <button className="icon-button" onClick={() => setAppServerLabOpen(true)} title="验证 Codex app-server">
+            <Bot size={18} />
+          </button>
           <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
             <RefreshCw size={18} className={refreshing ? "spin" : ""} />
           </button>
@@ -326,6 +341,7 @@ function App() {
 
       {terminalTask ? <TerminalDialog task={terminalTask} onClose={() => setTerminalTask(null)} /> : null}
       {historyTask ? <HistoryDialog task={historyTask} onClose={() => setHistoryTask(null)} /> : null}
+      {appServerLabOpen ? <CodexAppServerLabDialog onClose={() => setAppServerLabOpen(false)} /> : null}
       {worktreeDialogOpen ? (
         <WorktreeDialog
           launchingTarget={launchingTarget}
@@ -342,6 +358,137 @@ function App() {
         />
       ) : null}
     </main>
+  );
+}
+
+function CodexAppServerLabDialog({ onClose }: { onClose: () => void }) {
+  const [snapshot, setSnapshot] = React.useState<CodexAppServerLabSnapshot | null>(null);
+  const [input, setInput] = React.useState("");
+  const [busy, setBusy] = React.useState(true);
+  const [sending, setSending] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const eventRef = React.useRef<HTMLPreElement | null>(null);
+
+  const refresh = React.useCallback(async () => {
+    const next = await invoke<CodexAppServerLabSnapshot | null>("get_codex_appserver_lab");
+    setSnapshot(next);
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+
+    async function start() {
+      try {
+        setBusy(true);
+        const next = await invoke<CodexAppServerLabSnapshot>("start_codex_appserver_lab", { cwd: null });
+        if (!cancelled) {
+          setSnapshot(next);
+          setError("");
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) setBusy(false);
+      }
+    }
+
+    async function poll() {
+      try {
+        await refresh();
+      } catch (err) {
+        setError(String(err));
+      } finally {
+        if (!cancelled) timer = window.setTimeout(poll, 800);
+      }
+    }
+
+    void start().then(() => {
+      if (!cancelled) void poll();
+    });
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [refresh]);
+
+  React.useEffect(() => {
+    if (eventRef.current) eventRef.current.scrollTop = eventRef.current.scrollHeight;
+  }, [snapshot?.eventCount]);
+
+  async function sendMessage() {
+    const text = input.trim();
+    if (!text || sending) return;
+    setInput("");
+    setSending(true);
+    try {
+      const next = await invoke<CodexAppServerLabSnapshot>("send_codex_appserver_lab_message", { text });
+      setSnapshot(next);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function stopLab() {
+    setBusy(true);
+    try {
+      const next = await invoke<CodexAppServerLabSnapshot | null>("stop_codex_appserver_lab");
+      setSnapshot(next);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const eventText = snapshot?.events.join("\n") || (busy ? "starting codex app-server..." : "no events");
+
+  return (
+    <div className="modal-backdrop">
+      <section className="modal codex-lab-modal">
+        <header className="modal-header">
+          <div>
+            <h2>Codex App Server Lab</h2>
+            <p>
+              {snapshot
+                ? `${snapshot.running ? "running" : "stopped"} · ${snapshot.sessionId || `pid ${snapshot.pid}`} · ${snapshot.cwd}`
+                : "starting codex app-server with yolo settings"}
+            </p>
+          </div>
+          <div className="modal-header-actions">
+            <button className="close-button" onClick={() => void stopLab()} disabled={busy || !snapshot?.running}>
+              停止
+            </button>
+            <button className="close-button" onClick={onClose}>
+              关闭
+            </button>
+          </div>
+        </header>
+        {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+        <pre className="codex-lab-events" ref={eventRef}>
+          {eventText}
+        </pre>
+        <footer className="terminal-controls">
+          <input
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void sendMessage();
+            }}
+            placeholder="输入消息，回车发送到 codex app-server"
+            disabled={busy || sending || !snapshot?.running}
+          />
+          <button type="button" onClick={() => void sendMessage()} disabled={busy || sending || !snapshot?.running}>
+            <Send size={15} />
+            <span>{sending ? "发送中" : "发送"}</span>
+          </button>
+        </footer>
+      </section>
+    </div>
   );
 }
 

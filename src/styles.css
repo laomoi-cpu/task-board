@@ -506,6 +506,11 @@ button {
   height: min(760px, calc(100vh - 48px));
 }
 
+.codex-lab-modal {
+  width: min(1040px, calc(100vw - 48px));
+  height: min(760px, calc(100vh - 48px));
+}
+
 .history-modal {
   height: min(820px, calc(100vh - 48px));
 }
@@ -537,6 +542,12 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.modal-header-actions {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
 .close-button {
@@ -716,6 +727,22 @@ button {
 .terminal-live.direct {
   border-color: #11a37f;
   box-shadow: 0 0 0 3px rgba(17, 163, 127, 0.16);
+}
+
+.codex-lab-events {
+  flex: 1;
+  min-height: 0;
+  margin: 16px;
+  padding: 14px;
+  overflow: auto;
+  border: 1px solid #172235;
+  border-radius: 8px;
+  background: #0d1420;
+  color: #d9e7ff;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
 }
 
 .terminal-controls {

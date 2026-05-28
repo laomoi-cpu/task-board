@@ -1,12 +1,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc, Mutex,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
@@ -198,6 +201,33 @@ struct WorktreeJob {
 #[derive(Clone, Default)]
 struct AppState {
     worktree_jobs: Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    codex_appserver_lab: Arc<Mutex<Option<Arc<CodexAppServerLab>>>>,
+}
+
+struct CodexAppServerLab {
+    session_id: Mutex<Option<String>>,
+    thread_id: Mutex<Option<String>>,
+    cwd: PathBuf,
+    started_at_ms: u128,
+    pid: u32,
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    running: Arc<AtomicBool>,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
+    events: Mutex<VecDeque<Value>>,
+    next_id: Mutex<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexAppServerLabSnapshot {
+    session_id: Option<String>,
+    cwd: String,
+    pid: u32,
+    running: bool,
+    started_at_ms: u128,
+    event_count: usize,
+    events: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -290,6 +320,382 @@ fn send_pane_text(
     };
     let _: Value = result.map_err(|err| format!("failed to send text to ecodex session: {err}"))?;
     Ok(SendResult { sent: true })
+}
+
+#[tauri::command]
+fn start_codex_appserver_lab(
+    state: tauri::State<'_, AppState>,
+    cwd: Option<String>,
+) -> Result<CodexAppServerLabSnapshot, String> {
+    if let Some(existing) = state.codex_appserver_lab.lock().unwrap().clone() {
+        if existing.running.load(Ordering::SeqCst) {
+            return Ok(codex_appserver_lab_snapshot(&existing));
+        }
+    }
+
+    let cwd = cwd
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_dir().map_err(|err| format!("failed to read cwd: {err}"))?);
+    let lab = start_codex_appserver_lab_process(cwd)?;
+    let snapshot = codex_appserver_lab_snapshot(&lab);
+    *state.codex_appserver_lab.lock().unwrap() = Some(lab);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn get_codex_appserver_lab(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<CodexAppServerLabSnapshot>, String> {
+    Ok(state
+        .codex_appserver_lab
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(codex_appserver_lab_snapshot))
+}
+
+#[tauri::command]
+fn send_codex_appserver_lab_message(
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<CodexAppServerLabSnapshot, String> {
+    let lab = state
+        .codex_appserver_lab
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "codex app-server lab is not running".to_string())?;
+    send_codex_appserver_lab_turn(&lab, text)?;
+    Ok(codex_appserver_lab_snapshot(&lab))
+}
+
+#[tauri::command]
+fn stop_codex_appserver_lab(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<CodexAppServerLabSnapshot>, String> {
+    let lab = state.codex_appserver_lab.lock().unwrap().clone();
+    if let Some(lab) = lab {
+        let _ = lab.child.lock().unwrap().kill();
+        lab.running.store(false, Ordering::SeqCst);
+        Ok(Some(codex_appserver_lab_snapshot(&lab)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn start_codex_appserver_lab_process(cwd: PathBuf) -> Result<Arc<CodexAppServerLab>, String> {
+    let mut command = codex_command(vec![
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ]);
+    command
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("failed to spawn codex app-server: {err}"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "codex app-server stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "codex app-server stdout unavailable".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "codex app-server stderr unavailable".to_string())?;
+    let running = Arc::new(AtomicBool::new(true));
+    let lab = Arc::new(CodexAppServerLab {
+        session_id: Mutex::new(None),
+        thread_id: Mutex::new(None),
+        cwd,
+        started_at_ms: now_ms(),
+        pid: child.id(),
+        stdin: Mutex::new(stdin),
+        child: Mutex::new(child),
+        running: Arc::clone(&running),
+        pending: Mutex::new(HashMap::new()),
+        events: Mutex::new(VecDeque::new()),
+        next_id: Mutex::new(1),
+    });
+
+    start_codex_appserver_stdout_reader(Arc::clone(&lab), stdout);
+    start_codex_appserver_stderr_reader(Arc::clone(&lab), stderr);
+    if let Err(err) = initialize_codex_appserver_lab(&lab) {
+        let _ = lab.child.lock().unwrap().kill();
+        lab.running.store(false, Ordering::SeqCst);
+        return Err(err);
+    }
+    Ok(lab)
+}
+
+fn initialize_codex_appserver_lab(lab: &Arc<CodexAppServerLab>) -> Result<(), String> {
+    codex_appserver_request(
+        lab,
+        "initialize",
+        json!({
+            "clientInfo": {
+                "name": "task-board",
+                "title": "Task Board Codex App Server Lab",
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "capabilities": { "experimentalApi": true }
+        }),
+        Duration::from_secs(30),
+    )?;
+    codex_appserver_notify(lab, "initialized", Value::Null)?;
+    let result = codex_appserver_request(
+        lab,
+        "thread/start",
+        json!({
+            "model": "gpt-5.5",
+            "modelProvider": null,
+            "profile": null,
+            "cwd": lab.cwd.display().to_string(),
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access",
+            "config": null,
+            "baseInstructions": null,
+            "developerInstructions": null,
+            "compactPrompt": null,
+            "includeApplyPatchTool": null,
+            "experimentalRawEvents": false
+        }),
+        Duration::from_secs(30),
+    )?;
+    update_lab_thread_from_value(lab, &result);
+    push_codex_appserver_lab_event(
+        lab,
+        json!({ "type": "lab_ready", "text": "codex app-server ready" }),
+    );
+    Ok(())
+}
+
+fn send_codex_appserver_lab_turn(lab: &Arc<CodexAppServerLab>, text: String) -> Result<(), String> {
+    let thread_id = lab
+        .thread_id
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "codex app-server thread is not ready".to_string())?;
+    codex_appserver_request(
+        lab,
+        "turn/start",
+        json!({
+            "threadId": thread_id,
+            "input": [{ "type": "text", "text": text }],
+            "cwd": lab.cwd.display().to_string(),
+            "approvalPolicy": "never",
+            "sandboxPolicy": { "type": "dangerFullAccess" },
+            "model": "gpt-5.5",
+            "effort": "medium"
+        }),
+        Duration::from_secs(30),
+    )?;
+    Ok(())
+}
+
+fn start_codex_appserver_stdout_reader(
+    lab: Arc<CodexAppServerLab>,
+    stdout: impl std::io::Read + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(|line| line.ok()) {
+            handle_codex_appserver_line(&lab, &line);
+        }
+        lab.running.store(false, Ordering::SeqCst);
+        push_codex_appserver_lab_event(
+            &lab,
+            json!({ "type": "lab_exit", "text": "codex app-server stdout closed" }),
+        );
+    });
+}
+
+fn start_codex_appserver_stderr_reader(
+    lab: Arc<CodexAppServerLab>,
+    stderr: impl std::io::Read + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stderr);
+        for line in reader.lines().map_while(|line| line.ok()) {
+            push_codex_appserver_lab_event(&lab, json!({ "type": "stderr", "text": line }));
+        }
+    });
+}
+
+fn handle_codex_appserver_line(lab: &Arc<CodexAppServerLab>, line: &str) {
+    let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+        push_codex_appserver_lab_event(lab, json!({ "type": "raw", "text": line }));
+        return;
+    };
+    if let Some(id) = value.get("id").and_then(Value::as_u64) {
+        if value.get("method").is_some() {
+            handle_codex_appserver_request(lab, id, &value);
+            return;
+        }
+        let result = if let Some(error) = value.get("error") {
+            Err(error.to_string())
+        } else {
+            Ok(value.get("result").cloned().unwrap_or(Value::Null))
+        };
+        if let Some(sender) = lab.pending.lock().unwrap().remove(&id) {
+            let _ = sender.send(result);
+        }
+        return;
+    }
+    let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+    if method == "codex/event" || method.starts_with("codex/event/") {
+        if let Some(msg) = value.get("params").and_then(|params| params.get("msg")) {
+            update_lab_thread_from_value(lab, msg);
+            push_codex_appserver_lab_event(lab, msg.clone());
+            return;
+        }
+    }
+    update_lab_thread_from_value(lab, &value);
+    push_codex_appserver_lab_event(lab, value);
+}
+
+fn handle_codex_appserver_request(lab: &Arc<CodexAppServerLab>, id: u64, value: &Value) {
+    let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+    let result =
+        if method == "item/commandExecution/requestApproval" || method == "execCommandApproval" {
+            json!({ "decision": "denied" })
+        } else if method == "item/fileChange/requestApproval" || method == "applyPatchApproval" {
+            json!({ "decision": "denied" })
+        } else if method == "mcpServer/elicitation/request" {
+            json!({ "action": "decline", "content": null, "_meta": null })
+        } else {
+            json!({})
+        };
+    let _ =
+        codex_appserver_write_json(lab, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    push_codex_appserver_lab_event(lab, value.clone());
+}
+
+fn codex_appserver_request(
+    lab: &Arc<CodexAppServerLab>,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let id = {
+        let mut next_id = lab.next_id.lock().unwrap();
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    let (tx, rx) = mpsc::channel();
+    lab.pending.lock().unwrap().insert(id, tx);
+    if let Err(err) = codex_appserver_write_json(
+        lab,
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+    ) {
+        lab.pending.lock().unwrap().remove(&id);
+        return Err(err);
+    }
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(err)) => Err(err),
+        Err(_) => {
+            lab.pending.lock().unwrap().remove(&id);
+            Err(format!("{method} timed out"))
+        }
+    }
+}
+
+fn codex_appserver_notify(
+    lab: &Arc<CodexAppServerLab>,
+    method: &str,
+    params: Value,
+) -> Result<(), String> {
+    codex_appserver_write_json(
+        lab,
+        json!({ "jsonrpc": "2.0", "method": method, "params": params }),
+    )
+}
+
+fn codex_appserver_write_json(lab: &Arc<CodexAppServerLab>, value: Value) -> Result<(), String> {
+    let mut stdin = lab.stdin.lock().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::to_string(&value).map_err(|err| err.to_string())?
+    )
+    .map_err(|err| format!("failed to write codex app-server JSON: {err}"))?;
+    stdin
+        .flush()
+        .map_err(|err| format!("failed to flush codex app-server stdin: {err}"))
+}
+
+fn push_codex_appserver_lab_event(lab: &Arc<CodexAppServerLab>, value: Value) {
+    let mut events = lab.events.lock().unwrap();
+    events.push_back(value);
+    while events.len() > 300 {
+        events.pop_front();
+    }
+}
+
+fn update_lab_thread_from_value(lab: &Arc<CodexAppServerLab>, value: &Value) {
+    let thread = value
+        .get("thread")
+        .or_else(|| value.get("params").and_then(|params| params.get("thread")));
+    if let Some(thread) = thread {
+        if let Some(thread_id) = thread
+            .get("id")
+            .or_else(|| thread.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            *lab.thread_id.lock().unwrap() = Some(thread_id.to_string());
+            *lab.session_id.lock().unwrap() = Some(thread_id.to_string());
+        }
+    }
+}
+
+fn codex_appserver_lab_snapshot(lab: &Arc<CodexAppServerLab>) -> CodexAppServerLabSnapshot {
+    let events = lab.events.lock().unwrap();
+    let skip = events.len().saturating_sub(120);
+    CodexAppServerLabSnapshot {
+        session_id: lab.session_id.lock().unwrap().clone(),
+        cwd: lab.cwd.display().to_string(),
+        pid: lab.pid,
+        running: lab.running.load(Ordering::SeqCst),
+        started_at_ms: lab.started_at_ms,
+        event_count: events.len(),
+        events: events
+            .iter()
+            .skip(skip)
+            .map(render_codex_appserver_lab_event)
+            .collect(),
+    }
+}
+
+fn render_codex_appserver_lab_event(event: &Value) -> String {
+    let event_type = event
+        .get("type")
+        .or_else(|| event.get("method"))
+        .and_then(Value::as_str)
+        .unwrap_or("event");
+    let text = event
+        .get("text")
+        .or_else(|| event.get("message"))
+        .or_else(|| event.get("content"))
+        .or_else(|| event.get("delta"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !text.is_empty() {
+        return format!("[{event_type}] {text}");
+    }
+    format!(
+        "[{event_type}] {}",
+        serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string())
+    )
 }
 
 #[tauri::command]
@@ -1398,6 +1804,30 @@ fn workspace_path(relative: &str) -> PathBuf {
     manifest_dir.join("..").join(relative)
 }
 
+fn codex_command(args: Vec<String>) -> Command {
+    #[cfg(windows)]
+    {
+        let codex_cmd = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|path| path.join("npm").join("codex.cmd"))
+            .filter(|path| path.exists());
+        if let Some(codex_cmd) = codex_cmd {
+            let mut command = Command::new("cmd.exe");
+            command.arg("/d").arg("/c").arg(codex_cmd);
+            for arg in args {
+                command.arg(arg);
+            }
+            return command;
+        }
+    }
+
+    let mut command = Command::new("codex");
+    for arg in args {
+        command.arg(arg);
+    }
+    command
+}
+
 fn projects_root() -> PathBuf {
     PathBuf::from(r"C:\projects")
 }
@@ -1451,6 +1881,10 @@ pub fn run() {
             get_codex_session_history,
             resume_codex_session,
             delete_task,
+            start_codex_appserver_lab,
+            get_codex_appserver_lab,
+            send_codex_appserver_lab_message,
+            stop_codex_appserver_lab,
             launch_worktree_ecodex,
             start_worktree_launch,
             get_worktree_launch_job
