@@ -19,6 +19,7 @@ const ECODEX_PORT: u16 = 8791;
 const ECODEX_PATH: &str = "../ecodex/target/debug/ecodex.exe";
 const COMPLETED_STATUS: &str = "已完成";
 const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
+const CODEX_APP_SERVER_LAB_CWD: &str = r"C:\projects\mgame";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
@@ -335,7 +336,7 @@ fn start_codex_appserver_lab(
 
     let cwd = cwd
         .map(PathBuf::from)
-        .unwrap_or(std::env::current_dir().map_err(|err| format!("failed to read cwd: {err}"))?);
+        .unwrap_or_else(|| PathBuf::from(CODEX_APP_SERVER_LAB_CWD));
     let lab = start_codex_appserver_lab_process(cwd)?;
     let snapshot = codex_appserver_lab_snapshot(&lab);
     *state.codex_appserver_lab.lock().unwrap() = Some(lab);
@@ -484,6 +485,7 @@ fn send_codex_appserver_lab_turn(lab: &Arc<CodexAppServerLab>, text: String) -> 
         .unwrap()
         .clone()
         .ok_or_else(|| "codex app-server thread is not ready".to_string())?;
+    push_codex_appserver_lab_event(lab, json!({ "type": "user_message", "text": text }));
     codex_appserver_request(
         lab,
         "turn/start",
@@ -682,20 +684,92 @@ fn render_codex_appserver_lab_event(event: &Value) -> String {
         .or_else(|| event.get("method"))
         .and_then(Value::as_str)
         .unwrap_or("event");
+    let label = codex_lab_event_label(event_type);
     let text = event
         .get("text")
         .or_else(|| event.get("message"))
         .or_else(|| event.get("content"))
         .or_else(|| event.get("delta"))
+        .or_else(|| event.get("summary"))
+        .or_else(|| event.get("title"))
         .and_then(Value::as_str)
         .unwrap_or("");
     if !text.is_empty() {
-        return format!("[{event_type}] {text}");
+        return format!("{label}: {text}");
     }
-    format!(
-        "[{event_type}] {}",
-        serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string())
-    )
+    if let Some(status) = event
+        .get("status")
+        .or_else(|| event.get("params").and_then(|params| params.get("status")))
+        .and_then(Value::as_str)
+    {
+        return format!("{label}: {status}");
+    }
+    if let Some(path) = event.get("path").and_then(Value::as_str) {
+        return format!("{label}: {path}");
+    }
+    if let Some(command) = event
+        .get("command")
+        .or_else(|| event.get("cmd"))
+        .and_then(Value::as_str)
+    {
+        return format!("{label}: {command}");
+    }
+    if let Some(thread) = event
+        .get("thread")
+        .or_else(|| event.get("params").and_then(|params| params.get("thread")))
+        .and_then(Value::as_object)
+    {
+        let id = thread
+            .get("id")
+            .or_else(|| thread.get("sessionId"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let cwd = thread.get("cwd").and_then(Value::as_str).unwrap_or("");
+        return if cwd.is_empty() {
+            format!("{label}: {id}")
+        } else {
+            format!("{label}: {id} ({cwd})")
+        };
+    }
+    if let Some(item) = event.get("item").and_then(Value::as_object) {
+        if let Some(name) = item
+            .get("name")
+            .or_else(|| item.get("title"))
+            .or_else(|| item.get("type"))
+            .and_then(Value::as_str)
+        {
+            return format!("{label}: {name}");
+        }
+    }
+    label.to_string()
+}
+
+fn codex_lab_event_label(event_type: &str) -> &'static str {
+    match event_type {
+        "lab_ready" => "System",
+        "lab_exit" => "System",
+        "stderr" => "Stderr",
+        "raw" => "Output",
+        "thread/started" | "thread_started" => "Session",
+        "deprecationNotice" => "Notice",
+        "remoteControl/status/changed" => "Remote control",
+        "task_started" => "Status",
+        "task_complete" => "Status",
+        "turn_aborted" => "Status",
+        "agent_reasoning" | "agent_reasoning_delta" => "Reasoning",
+        "agent_reasoning_done" => "Reasoning",
+        "agent_message" | "agent_message_delta" => "Assistant",
+        "user_message" => "User",
+        "exec_command_begin" | "exec_command_started" | "exec_command" => "Command",
+        "exec_command_output" | "exec_command_output_delta" => "Command output",
+        "exec_command_end" | "exec_command_completed" => "Command",
+        "patch_apply_begin" | "patch_apply_started" => "Patch",
+        "patch_apply_end" | "patch_apply_completed" => "Patch",
+        "item/commandExecution/requestApproval" | "execCommandApproval" => "Approval",
+        "item/fileChange/requestApproval" | "applyPatchApproval" => "Approval",
+        "mcpServer/elicitation/request" => "Prompt",
+        _ => "Event",
+    }
 }
 
 #[tauri::command]

@@ -456,7 +456,7 @@ function CodexAppServerLabDialog({ onClose }: { onClose: () => void }) {
             <p>
               {snapshot
                 ? `${snapshot.running ? "running" : "stopped"} · ${snapshot.sessionId || `pid ${snapshot.pid}`} · ${snapshot.cwd}`
-                : "starting codex app-server with yolo settings"}
+                : "starting codex app-server with yolo settings in C:\\projects\\mgame"}
             </p>
           </div>
           <div className="modal-header-actions">
