@@ -17,7 +17,10 @@ use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use task_store::{TaskCreate, TaskPatch, TaskStore};
 use tower_http::cors::CorsLayer;
-use workers::{AssignTaskRequest, CreateWorkerRequest, SendWorkerMessage, WorkerManager};
+use workers::{
+    AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
+    WorkerManager,
+};
 
 #[derive(Clone)]
 struct AppState {
@@ -111,8 +114,13 @@ async fn main() -> Result<()> {
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
         .route("/api/workers/:id/events", get(worker_events))
+        .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
+        .route(
+            "/api/workers/:id/resume-session",
+            post(resume_worker_session),
+        )
         .route("/api/workers/:id/assign-task", post(assign_task))
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -291,6 +299,16 @@ async fn worker_events(
     })))
 }
 
+async fn worker_tasks(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(json!({
+        "ok": true,
+        "data": state.workers.task_history(&id).await?,
+    })))
+}
+
 async fn send_worker_message(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -298,6 +316,15 @@ async fn send_worker_message(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.workers.send(&id, input.text).await?;
     Ok(Json(json!({ "ok": true, "data": { "sent": true } })))
+}
+
+async fn resume_worker_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<ResumeWorkerSessionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.resume_session(&id, input.session_id).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
 }
 
 async fn open_worker_cmd(

@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, RwLock as StdRwLock},
 };
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -34,6 +34,12 @@ pub struct CreateWorkerRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SendWorkerMessage {
     pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeWorkerSessionRequest {
+    pub session_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +70,20 @@ pub struct OpenCmdResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkerTaskHistoryItem {
+    pub id: i64,
+    pub brief: String,
+    pub status: TaskStatus,
+    pub detail: Option<String>,
+    pub worker_id: Option<String>,
+    pub session_id: Option<String>,
+    pub work_dir: Option<String>,
+    pub updated_at: String,
+    pub linked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkerSnapshot {
     pub id: String,
     pub name: String,
@@ -89,7 +109,7 @@ pub struct Worker {
     id: String,
     name: String,
     assigned_task_ids: RwLock<Vec<i64>>,
-    codex: Arc<CodexAppServer>,
+    codex: StdRwLock<Arc<CodexAppServer>>,
 }
 
 impl WorkerManager {
@@ -131,7 +151,7 @@ impl WorkerManager {
             id: id.clone(),
             name,
             assigned_task_ids: RwLock::new(Vec::new()),
-            codex,
+            codex: StdRwLock::new(codex),
         });
         let snapshot = worker.snapshot();
         self.store.upsert(&PersistedWorker {
@@ -151,7 +171,7 @@ impl WorkerManager {
     pub async fn stop(&self, id: &str) -> Result<bool> {
         let worker = self.workers.write().await.remove(id);
         if let Some(worker) = worker {
-            worker.codex.stop();
+            worker.codex().stop();
             self.store.delete(id)?;
             Ok(true)
         } else {
@@ -175,7 +195,7 @@ impl WorkerManager {
             .get(id)
             .cloned()
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
-        worker.codex.send_user_message(text)
+        worker.codex().send_user_message(text)
     }
 
     pub async fn open_cmd(&self, id: &str) -> Result<OpenCmdResult> {
@@ -187,10 +207,10 @@ impl WorkerManager {
             .cloned()
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
         let session_id = worker
-            .codex
+            .codex()
             .session_id()
             .ok_or_else(|| anyhow!("worker {id} does not have a Codex session id yet"))?;
-        let work_dir = PathBuf::from(worker.codex.cwd());
+        let work_dir = PathBuf::from(worker.codex().cwd());
         open_codex_resume_cmd(&work_dir, &session_id)?;
         Ok(OpenCmdResult {
             session_id,
@@ -221,6 +241,7 @@ impl WorkerManager {
             ));
         }
 
+        let codex = worker.codex();
         let task = if let Some(task_id) = input.task_id {
             self.tasks
                 .update(
@@ -231,8 +252,8 @@ impl WorkerManager {
                         detail: Some(input.detail.clone()),
                         assignee: Some(Some("codex".to_string())),
                         worker_id: Some(Some(worker_id.to_string())),
-                        session_id: Some(worker.codex.session_id()),
-                        work_dir: Some(Some(worker.codex.cwd())),
+                        session_id: Some(codex.session_id()),
+                        work_dir: Some(Some(codex.cwd())),
                         git_branch: Some(None),
                         ..TaskPatch::default()
                     },
@@ -245,18 +266,20 @@ impl WorkerManager {
                 detail: input.detail.clone(),
                 assignee: Some("codex".to_string()),
                 worker_id: Some(worker_id.to_string()),
-                session_id: worker.codex.session_id(),
-                work_dir: Some(worker.codex.cwd()),
+                session_id: codex.session_id(),
+                work_dir: Some(codex.cwd()),
                 git_branch: None,
             })?
         };
+        self.store
+            .record_worker_task(worker_id, task.id, task.session_id.as_deref())?;
         let mut assigned_task_ids = worker.assigned_task_ids.write().await;
         if !assigned_task_ids.contains(&task.id) {
             assigned_task_ids.push(task.id);
         }
         drop(assigned_task_ids);
         let prompt = build_assignment_prompt(&task.brief, input.detail.as_deref(), task.id);
-        worker.codex.send_user_message(prompt)?;
+        codex.send_user_message(prompt)?;
         Ok(AssignTaskResult {
             task_id: task.id,
             worker_id: worker_id.to_string(),
@@ -284,7 +307,7 @@ impl WorkerManager {
                         assigned_task_ids: RwLock::new(
                             self.tasks.active_task_ids_for_worker(&persisted.id)?,
                         ),
-                        codex,
+                        codex: StdRwLock::new(codex),
                     });
                     let snapshot = worker.snapshot();
                     self.store.upsert(&PersistedWorker {
@@ -312,6 +335,68 @@ impl WorkerManager {
         self.store.worker_for_session(session_id)
     }
 
+    pub async fn task_history(&self, id: &str) -> Result<Vec<WorkerTaskHistoryItem>> {
+        if !self.workers.read().await.contains_key(id) {
+            return Err(anyhow!("worker {id} not found"));
+        }
+        self.backfill_worker_task_history(id)?;
+        let links = self.store.list_worker_tasks(id)?;
+        let current_tasks = self.tasks.tasks_for_worker(id)?;
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for link in links {
+            if let Some(task) = self.tasks.get(link.task_id)? {
+                seen.insert(task.id);
+                items.push(WorkerTaskHistoryItem::from_task(
+                    task,
+                    link.session_id,
+                    Some(link.created_at),
+                ));
+            }
+        }
+
+        for task in current_tasks {
+            if seen.insert(task.id) {
+                items.push(WorkerTaskHistoryItem::from_task(task, None, None));
+            }
+        }
+
+        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+        Ok(items)
+    }
+
+    pub async fn resume_session(&self, id: &str, session_id: String) -> Result<WorkerSnapshot> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        let current = worker.codex();
+        let work_dir = PathBuf::from(current.cwd());
+        current.stop();
+        drop(current);
+
+        let codex = CodexAppServer::start(work_dir, Some(session_id)).await?;
+        {
+            let mut handle = worker.codex.write().unwrap();
+            *handle = codex;
+        }
+        let snapshot = worker.snapshot();
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+        })?;
+        if let Some(session_id) = snapshot.session_id.as_deref() {
+            self.attach_existing_tasks_by_session(id, session_id)?;
+        }
+        Ok(snapshot)
+    }
+
     fn attach_existing_tasks_by_session(&self, worker_id: &str, session_id: &str) -> Result<()> {
         if let Some(owner) = self.store.worker_for_session(session_id)? {
             if owner != worker_id {
@@ -319,14 +404,28 @@ impl WorkerManager {
             }
         }
         self.tasks.attach_worker_by_session(session_id, worker_id)?;
+        self.backfill_worker_task_history(worker_id)?;
+        Ok(())
+    }
+
+    fn backfill_worker_task_history(&self, worker_id: &str) -> Result<()> {
+        for task in self.tasks.tasks_for_worker(worker_id)? {
+            self.store
+                .record_worker_task(worker_id, task.id, task.session_id.as_deref())?;
+        }
         Ok(())
     }
 }
 
 impl Worker {
+    fn codex(&self) -> Arc<CodexAppServer> {
+        Arc::clone(&self.codex.read().unwrap())
+    }
+
     fn snapshot(&self) -> WorkerSnapshot {
+        let codex = self.codex();
         let recent_events = self.events(20);
-        let status = classify_worker_status(self.codex.is_running(), &recent_events);
+        let status = classify_worker_status(codex.is_running(), &recent_events);
         let assigned_task_ids = self
             .assigned_task_ids
             .try_read()
@@ -335,10 +434,10 @@ impl Worker {
         WorkerSnapshot {
             id: self.id.clone(),
             name: self.name.clone(),
-            work_dir: self.codex.cwd(),
-            session_id: self.codex.session_id(),
-            pid: self.codex.pid(),
-            running: self.codex.is_running(),
+            work_dir: codex.cwd(),
+            session_id: codex.session_id(),
+            pid: codex.pid(),
+            running: codex.is_running(),
             status,
             assigned_task_ids,
             recent_events,
@@ -346,8 +445,9 @@ impl Worker {
     }
 
     fn events(&self, limit: usize) -> Vec<String> {
-        let mut events = self.codex.events(limit);
-        if let Some(session_id) = self.codex.session_id() {
+        let codex = self.codex();
+        let mut events = codex.events(limit);
+        if let Some(session_id) = codex.session_id() {
             if let Ok(session_events) = sessions::read_session_events(&session_id, limit) {
                 if !session_events.is_empty() {
                     events.retain(|event| {
@@ -360,6 +460,26 @@ impl Worker {
             }
         }
         dedupe_events(events, limit)
+    }
+}
+
+impl WorkerTaskHistoryItem {
+    fn from_task(
+        task: crate::task_store::Task,
+        linked_session_id: Option<String>,
+        linked_at: Option<String>,
+    ) -> Self {
+        Self {
+            id: task.id,
+            brief: task.brief,
+            status: task.status,
+            detail: task.detail,
+            worker_id: task.worker_id,
+            session_id: linked_session_id.or(task.session_id),
+            work_dir: task.work_dir,
+            updated_at: task.updated_at,
+            linked_at,
+        }
     }
 }
 

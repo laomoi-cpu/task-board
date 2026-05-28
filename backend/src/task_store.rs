@@ -287,6 +287,22 @@ impl TaskStore {
             .map_err(Into::into)
     }
 
+    pub fn tasks_for_worker(&self, worker_id: &str) -> Result<Vec<Task>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
+                   start_time, end_time, created_at, updated_at
+            FROM tasks
+            WHERE worker_id = ?1
+            ORDER BY updated_at DESC, id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([worker_id], task_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn attach_worker_by_session(&self, session_id: &str, worker_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

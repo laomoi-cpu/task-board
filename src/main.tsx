@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   Clock,
   FolderOpen,
+  History,
+  Info,
   Plus,
   RefreshCw,
+  RotateCcw,
   Send,
   SquareTerminal,
   Trash2,
@@ -53,9 +56,22 @@ type Worker = {
   recentEvents: string[];
 };
 
+type WorkerTaskHistory = {
+  id: number;
+  brief: string;
+  status: TaskStatus;
+  detail?: string | null;
+  workerId?: string | null;
+  sessionId?: string | null;
+  workDir?: string | null;
+  updatedAt: string;
+  linkedAt?: string | null;
+};
+
 type CodexSession = {
   sessionId: string;
   cwd: string;
+  summary: string;
   path: string;
   modifiedMs: number;
 };
@@ -327,22 +343,11 @@ function TaskDialog({
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
 
-  async function submit() {
+  async function saveDraft() {
     if (!brief.trim()) return;
     setSaving(true);
     try {
-      if (workerId) {
-        await api(`/workers/${workerId}/assign-task`, {
-          method: "POST",
-          body: JSON.stringify({
-            taskId: task?.id ?? null,
-            brief,
-            detail: detail || null,
-            createWorktree,
-            clearContext,
-          }),
-        });
-      } else if (task) {
+      if (task) {
         await api(`/tasks/${task.id}`, {
           method: "PATCH",
           body: JSON.stringify({
@@ -366,6 +371,29 @@ function TaskDialog({
           }),
         });
       }
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submit() {
+    if (!brief.trim() || !workerId) return;
+    setSaving(true);
+    try {
+      await api(`/workers/${workerId}/assign-task`, {
+        method: "POST",
+        body: JSON.stringify({
+          taskId: task?.id ?? null,
+          brief,
+          detail: detail || null,
+          createWorktree,
+          clearContext,
+        }),
+      });
       onDone();
       onClose();
     } catch (err) {
@@ -417,8 +445,11 @@ function TaskDialog({
       </div>
       <DialogActions>
         <button onClick={onClose}>取消</button>
-        <button className="primary-button" disabled={saving || !brief.trim()} onClick={() => void submit()}>
-          {saving ? "保存中" : workerId ? "分配" : "保存草稿"}
+        <button disabled={saving || !brief.trim()} onClick={() => void saveDraft()}>
+          存草稿
+        </button>
+        <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
+          {saving ? "处理中" : "分配"}
         </button>
       </DialogActions>
     </Modal>
@@ -501,8 +532,10 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
                 checked={sessionId === session.sessionId}
                 onChange={() => setSessionId(session.sessionId)}
               />
-              <span>{session.sessionId}</span>
-              <small>{session.path}</small>
+              <span>{session.summary || session.sessionId}</span>
+              <small>
+                {session.sessionId} · {session.path}
+              </small>
             </label>
           ))}
           {!sessions.length ? <div className="empty-row">该目录下暂无可选 Codex session</div> : null}
@@ -521,6 +554,8 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
 function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; onClose: () => void; onChanged: () => void }) {
   const [currentWorker, setCurrentWorker] = React.useState(worker);
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -539,6 +574,10 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     setCurrentWorker(nextWorker);
   }, [worker.id]);
 
+  const loadHistory = React.useCallback(async () => {
+    setHistory(await api<WorkerTaskHistory[]>(`/workers/${worker.id}/tasks`));
+  }, [worker.id]);
+
   React.useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
@@ -548,6 +587,10 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   React.useEffect(() => {
     if (eventRef.current) eventRef.current.scrollTop = eventRef.current.scrollHeight;
   }, [events.length]);
+
+  React.useEffect(() => {
+    if (historyOpen) void loadHistory();
+  }, [historyOpen, loadHistory]);
 
   async function send() {
     if (!text.trim()) return;
@@ -595,6 +638,38 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function resumeHistorySession(item: WorkerTaskHistory) {
+    if (!item.sessionId) return;
+    if (!window.confirm(`让 worker 恢复会话 ${item.sessionId}?`)) return;
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/resume-session`, {
+        method: "POST",
+        body: JSON.stringify({ sessionId: item.sessionId }),
+      });
+      setCurrentWorker(nextWorker);
+      await refresh();
+      onChanged();
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function showSessionInfo(item: WorkerTaskHistory) {
+    window.alert(
+      [
+        `TASK-${item.id}`,
+        `状态: ${item.status}`,
+        `Session: ${item.sessionId || "无"}`,
+        `工作目录: ${item.workDir || currentWorker.workDir}`,
+        `更新时间: ${item.updatedAt}`,
+      ].join("\n"),
+    );
+  }
+
   return (
     <Modal
       title={currentWorker.name}
@@ -616,7 +691,35 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
       <div className={`worker-status-pill ${currentWorker.status}`}>
         <StatusDot status={currentWorker.status} />
         <span>{workerStatusLabel(currentWorker.status)}</span>
+        <button className="ghost-button compact-button" onClick={() => setHistoryOpen((value) => !value)}>
+          <History size={15} />
+          历史
+        </button>
       </div>
+      {historyOpen ? (
+        <div className="worker-task-history">
+          {history.map((item) => (
+            <div className="worker-task-row" key={item.id}>
+              <div>
+                <strong>TASK-{item.id}</strong>
+                <span>{item.brief}</span>
+                <small>{item.sessionId || "无 session"}</small>
+              </div>
+              <div className="history-actions">
+                <button onClick={() => showSessionInfo(item)}>
+                  <Info size={14} />
+                  会话信息
+                </button>
+                <button disabled={busy || !item.sessionId} onClick={() => void resumeHistorySession(item)}>
+                  <RotateCcw size={14} />
+                  恢复会话
+                </button>
+              </div>
+            </div>
+          ))}
+          {!history.length ? <div className="empty-row">暂无历史任务</div> : null}
+        </div>
+      ) : null}
       <div className="worker-events" ref={eventRef}>
         {events.map((event, index) => (
           <div className="event-line" key={`${index}-${event}`}>

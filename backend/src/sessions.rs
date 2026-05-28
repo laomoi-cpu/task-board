@@ -13,6 +13,7 @@ use std::{
 pub struct CodexSessionSummary {
     pub session_id: String,
     pub cwd: String,
+    pub summary: String,
     pub path: String,
     pub modified_ms: u128,
 }
@@ -176,7 +177,7 @@ fn collect_sessions(
         {
             continue;
         }
-        let Some((session_id, cwd)) = read_session_meta(&path)? else {
+        let Some((session_id, cwd, summary)) = read_session_meta(&path)? else {
             continue;
         };
         if let Some(work_dir) = work_dir {
@@ -188,6 +189,7 @@ fn collect_sessions(
         sessions.push(CodexSessionSummary {
             session_id,
             cwd: cwd.display().to_string(),
+            summary,
             path: path.display().to_string(),
             modified_ms,
         });
@@ -204,10 +206,11 @@ fn file_modified_ms(path: &Path) -> u128 {
         .unwrap_or_default()
 }
 
-fn read_session_meta(path: &Path) -> Result<Option<(String, PathBuf)>> {
+fn read_session_meta(path: &Path) -> Result<Option<(String, PathBuf, String)>> {
     let file = fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
     let mut line = String::new();
-    BufReader::new(file).read_line(&mut line)?;
+    reader.read_line(&mut line)?;
     let record = match serde_json::from_str::<Value>(line.trim()) {
         Ok(Value::Object(record)) => record,
         _ => return Ok(None),
@@ -224,7 +227,85 @@ fn read_session_meta(path: &Path) -> Result<Option<(String, PathBuf)>> {
     let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
         return Ok(None);
     };
-    Ok(Some((id.to_string(), PathBuf::from(cwd))))
+    let summary = read_session_summary(reader).unwrap_or_else(|| short_session_id(id));
+    Ok(Some((id.to_string(), PathBuf::from(cwd), summary)))
+}
+
+fn read_session_summary(reader: BufReader<fs::File>) -> Option<String> {
+    let mut fallback = None;
+    for line in reader.lines().map_while(|line| line.ok()).take(160) {
+        let Ok(record) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let Some(text) = summary_candidate(&record) else {
+            continue;
+        };
+        if is_bootstrap_context(&text) {
+            continue;
+        }
+        let text = compact_summary(&text);
+        if text.is_empty() {
+            continue;
+        }
+        if record.get("type").and_then(Value::as_str) == Some("event_msg") {
+            return Some(text);
+        }
+        fallback.get_or_insert(text);
+    }
+    fallback
+}
+
+fn summary_candidate(record: &Value) -> Option<String> {
+    match record.get("type").and_then(Value::as_str)? {
+        "event_msg" => record
+            .get("payload")
+            .and_then(|payload| payload.get("message"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        "response_item" => record
+            .get("payload")
+            .and_then(|payload| {
+                if payload.get("type").and_then(Value::as_str) != Some("message") {
+                    return None;
+                }
+                payload.get("content").and_then(Value::as_array)
+            })
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("text")
+                            .and_then(Value::as_str)
+                            .or_else(|| item.get("input_text").and_then(Value::as_str))
+                            .or_else(|| item.get("output_text").and_then(Value::as_str))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+        _ => None,
+    }
+}
+
+fn compact_summary(text: &str) -> String {
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string();
+    if text.chars().count() <= 80 {
+        text
+    } else {
+        format!("{}...", text.chars().take(77).collect::<String>())
+    }
+}
+
+fn short_session_id(value: &str) -> String {
+    if value.len() <= 8 {
+        value.to_string()
+    } else {
+        value[value.len() - 8..].to_string()
+    }
 }
 
 fn codex_sessions_root() -> PathBuf {
