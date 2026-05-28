@@ -46,6 +46,8 @@ struct DashboardTask {
     agent_status: AgentStatus,
     agent_status_source: String,
     last_pane_text: Option<String>,
+    can_tail: bool,
+    can_send: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -74,6 +76,8 @@ struct AgentPane {
     status: AgentStatus,
     status_source: String,
     last_text: Option<String>,
+    can_tail: bool,
+    can_send: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -103,6 +107,20 @@ struct EcodexSession {
     started_at_ms: u128,
     output_bytes: usize,
     running: bool,
+    mode: Option<EcodexMode>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum EcodexMode {
+    Direct,
+    Pty,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EcodexDirectRegistry {
+    sessions: Vec<EcodexSession>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -693,21 +711,38 @@ fn decode_tasktodo_stdout(bytes: &[u8]) -> String {
 
 fn load_agents() -> Result<Vec<AgentPane>, String> {
     let request = json!({ "type": "list" });
-    let sessions: Vec<EcodexSession> = ecodex_request(&request)
-        .map_err(|err| format!("failed to query ecodex sessions: {err}"))?;
+    let mut sessions: Vec<EcodexSession> = load_direct_ecodex_sessions();
+    match ecodex_request::<Vec<EcodexSession>>(&request) {
+        Ok(mut pty_sessions) => sessions.append(&mut pty_sessions),
+        Err(err) if sessions.is_empty() => {
+            return Err(format!("failed to query ecodex sessions: {err}"));
+        }
+        Err(_) => {}
+    }
+    dedupe_ecodex_sessions(&mut sessions);
 
     let mut agents = Vec::with_capacity(sessions.len());
     for session in sessions {
-        let raw_text = load_ecodex_tail(&session.session_id, 8000).ok();
+        let mode = session.mode.unwrap_or(EcodexMode::Pty);
+        let can_tail = mode == EcodexMode::Pty;
+        let raw_text = if can_tail {
+            load_ecodex_tail(&session.session_id, 8000).ok()
+        } else {
+            None
+        };
         let snapshot_text = raw_text.as_deref().map(strip_ansi);
         let (status, source) = classify_ecodex_agent(&session, snapshot_text.as_deref());
+        let label = match mode {
+            EcodexMode::Direct => "direct",
+            EcodexMode::Pty => "pty",
+        };
 
         agents.push(AgentPane {
             pane_id: session.session_id.clone(),
             window_id: i64::from(session.pid.unwrap_or_default()),
             tab_id: 0,
-            title: format!("ecodex {}", session.session_id),
-            display_title: Some(format!("ecodex {}", short_id(&session.session_id))),
+            title: format!("ecodex {label} {}", session.session_id),
+            display_title: Some(format!("ecodex {label} {}", short_id(&session.session_id))),
             codex_session_id: Some(session.session_id),
             aliases: session.aliases,
             cwd: session.cwd,
@@ -717,10 +752,42 @@ fn load_agents() -> Result<Vec<AgentPane>, String> {
             status,
             status_source: source,
             last_text: snapshot_text,
+            can_tail,
+            can_send: can_tail,
         });
     }
 
     Ok(agents)
+}
+
+fn load_direct_ecodex_sessions() -> Vec<EcodexSession> {
+    let path = ecodex_registry_path();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<EcodexDirectRegistry>(&text)
+        .map(|registry| registry.sessions)
+        .unwrap_or_default()
+}
+
+fn ecodex_registry_path() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".ecodex")
+        .join("sessions.json")
+}
+
+fn dedupe_ecodex_sessions(sessions: &mut Vec<EcodexSession>) {
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|session| {
+        let key = session
+            .pid
+            .map(|pid| format!("pid:{pid}"))
+            .unwrap_or_else(|| format!("id:{}", session.session_id));
+        seen.insert(key)
+    });
 }
 
 fn is_ecodex_unavailable_error(value: &str) -> bool {
@@ -816,6 +883,8 @@ fn merge_tasks(tasks: Vec<TaskTodoItem>, agents: &[AgentPane]) -> Vec<DashboardT
                 agent_status,
                 agent_status_source,
                 last_pane_text: matched.and_then(|pane| pane.last_text.clone()),
+                can_tail: matched.is_some_and(|pane| pane.can_tail),
+                can_send: matched.is_some_and(|pane| pane.can_send),
             }
         })
         .collect()
@@ -834,6 +903,12 @@ fn match_by_work_dir<'a>(task: &TaskTodoItem, agents: &'a [AgentPane]) -> Option
 fn classify_ecodex_agent(session: &EcodexSession, text: Option<&str>) -> (AgentStatus, String) {
     if !session.running {
         return (AgentStatus::IdleOrDone, "ecodex process exited".to_string());
+    }
+    if session.mode == Some(EcodexMode::Direct) {
+        return (
+            AgentStatus::Unknown,
+            "ecodex direct running; status from history only".to_string(),
+        );
     }
 
     let haystack = text.unwrap_or("");

@@ -40,6 +40,8 @@ type DashboardTask = {
   agentStatus: AgentStatus;
   agentStatusSource: string;
   lastPaneText?: string | null;
+  canTail: boolean;
+  canSend: boolean;
 };
 
 type AgentPane = {
@@ -56,6 +58,8 @@ type AgentPane = {
   isConfirm: boolean;
   status: AgentStatus;
   statusSource: string;
+  canTail: boolean;
+  canSend: boolean;
 };
 
 type Dashboard = {
@@ -542,7 +546,7 @@ function TaskActions({
   compact?: boolean;
 }) {
   const [resuming, setResuming] = React.useState(false);
-  const hasPane = Boolean(task.matchedPaneId);
+  const hasPane = Boolean(task.matchedPaneId && task.canTail);
   const hasSession = Boolean(task.sessionId);
 
   async function handleResume() {
