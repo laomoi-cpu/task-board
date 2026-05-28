@@ -232,12 +232,10 @@ function App() {
               </span>
             </button>
           ))}
-          {!workers.length ? (
-            <button className="worker-empty" onClick={() => setWorkerDialogOpen(true)}>
-              <Plus size={20} />
-              <span>添加第一个 worker</span>
-            </button>
-          ) : null}
+          <button className="worker-empty" onClick={() => setWorkerDialogOpen(true)}>
+            <Plus size={20} />
+            <span>{workers.length ? "添加 worker" : "添加第一个 worker"}</span>
+          </button>
         </div>
       </section>
 
