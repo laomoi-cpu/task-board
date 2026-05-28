@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Send,
   Terminal,
+  Trash2,
 } from "lucide-react";
 import "./styles.css";
 
@@ -47,6 +48,7 @@ type AgentPane = {
   title: string;
   displayTitle?: string | null;
   codexSessionId?: string | null;
+  aliases?: string[];
   cwd: string;
   isActive: boolean;
   isWorking: boolean;
@@ -91,6 +93,7 @@ function App() {
   const [fatalError, setFatalError] = React.useState("");
   const [terminalTask, setTerminalTask] = React.useState<DashboardTask | null>(null);
   const [historyTask, setHistoryTask] = React.useState<DashboardTask | null>(null);
+  const [deletingTaskId, setDeletingTaskId] = React.useState<number | null>(null);
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -117,6 +120,23 @@ function App() {
   const activeTasks = tasks.filter((task) => task.status === IN_PROGRESS);
   const reviewTasks = tasks.filter((task) => task.status !== IN_PROGRESS && REVIEW_STATUSES.has(task.status));
   const otherTasks = tasks.filter((task) => task.status !== IN_PROGRESS && !REVIEW_STATUSES.has(task.status));
+
+  const deleteTask = React.useCallback(
+    async (task: DashboardTask) => {
+      const ok = window.confirm(`确认删除 TASK-${task.id}：${task.brief}？`);
+      if (!ok) return;
+      setDeletingTaskId(task.id);
+      try {
+        await invoke("delete_task", { taskId: task.id });
+        await load(false);
+      } catch (error) {
+        setFatalError(String(error));
+      } finally {
+        setDeletingTaskId(null);
+      }
+    },
+    [load],
+  );
 
   return (
     <main className="app-shell">
@@ -157,6 +177,8 @@ function App() {
                   await resumeSession(target);
                   void load(false);
                 }}
+                onDelete={(target) => void deleteTask(target)}
+                deleting={deletingTaskId === task.id}
               />
             ))
           ) : (
@@ -168,7 +190,7 @@ function App() {
         </div>
       </section>
 
-      <section className="lower-grid">
+      <section className="lower-grid no-agent-panel">
         <div className="task-list-panel review-panel">
           <div className="section-heading compact">
             <h2>待审核/待合并</h2>
@@ -185,6 +207,8 @@ function App() {
                   await resumeSession(target);
                   void load(false);
                 }}
+                onDelete={(target) => void deleteTask(target)}
+                deleting={deletingTaskId === task.id}
               />
             ))}
             {!reviewTasks.length ? <div className="empty-row">没有待审核或待合并任务</div> : null}
@@ -207,29 +231,11 @@ function App() {
                   await resumeSession(target);
                   void load(false);
                 }}
+                onDelete={(target) => void deleteTask(target)}
+                deleting={deletingTaskId === task.id}
               />
             ))}
             {!otherTasks.length ? <div className="empty-row">没有待展示任务</div> : null}
-          </div>
-        </div>
-
-        <div className="agent-panel">
-          <div className="section-heading compact">
-            <h2>活跃 WezTerm</h2>
-            <span>{dashboard?.agents.length ?? 0} panes</span>
-          </div>
-          <div className="agent-list">
-            {(dashboard?.agents ?? []).map((agent) => (
-              <div className="agent-row" key={agent.paneId}>
-                <StatusDot status={agent.status} />
-                <div className="agent-main">
-                  <strong>{agent.displayTitle || agent.title || `Pane ${agent.paneId}`}</strong>
-                  <span>{agent.codexSessionId || "未识别 Codex session"}</span>
-                </div>
-                <code>#{agent.paneId}</code>
-              </div>
-            ))}
-            {dashboard && !dashboard.agents.length ? <div className="empty-row">没有读取到 pane</div> : null}
           </div>
         </div>
       </section>
@@ -245,11 +251,15 @@ function FocusTask({
   onOpenTerminal,
   onOpenHistory,
   onResume,
+  onDelete,
+  deleting,
 }: {
   task: DashboardTask;
   onOpenTerminal: (task: DashboardTask) => void;
   onOpenHistory: (task: DashboardTask) => void;
   onResume: (task: DashboardTask) => Promise<void>;
+  onDelete: (task: DashboardTask) => void;
+  deleting: boolean;
 }) {
   return (
     <article className={`focus-card ${task.agentStatus}`}>
@@ -261,11 +271,18 @@ function FocusTask({
         <StatusBadge status={task.agentStatus} />
       </div>
 
-      <TaskActions task={task} onOpenTerminal={onOpenTerminal} onOpenHistory={onOpenHistory} onResume={onResume} />
+      <TaskActions
+        task={task}
+        onOpenTerminal={onOpenTerminal}
+        onOpenHistory={onOpenHistory}
+        onResume={onResume}
+        onDelete={onDelete}
+        deleting={deleting}
+      />
 
       <div className="task-meta-grid">
         <Meta icon={<Terminal size={15} />} label="Session" value={task.sessionId || "未登记"} />
-        <Meta icon={<Monitor size={15} />} label="Pane" value={task.matchedPaneId ? `#${task.matchedPaneId}` : "未匹配"} />
+        <Meta icon={<Monitor size={15} />} label="ecodex" value={task.matchedPaneId ? shortId(task.matchedPaneId) : "未匹配"} />
         <Meta icon={<GitBranch size={15} />} label="Branch" value={task.gitBranch || "-"} />
         <Meta icon={<Activity size={15} />} label="Source" value={task.agentStatusSource} />
       </div>
@@ -281,11 +298,15 @@ function TaskRow({
   onOpenTerminal,
   onOpenHistory,
   onResume,
+  onDelete,
+  deleting,
 }: {
   task: DashboardTask;
   onOpenTerminal: (task: DashboardTask) => void;
   onOpenHistory: (task: DashboardTask) => void;
   onResume: (task: DashboardTask) => Promise<void>;
+  onDelete: (task: DashboardTask) => void;
+  deleting: boolean;
 }) {
   return (
     <div className="task-row">
@@ -297,7 +318,15 @@ function TaskRow({
       <div className="row-side">
         <span className="plain-badge">{task.status}</span>
         <StatusBadge status={task.agentStatus} />
-        <TaskActions task={task} onOpenTerminal={onOpenTerminal} onOpenHistory={onOpenHistory} onResume={onResume} compact />
+        <TaskActions
+          task={task}
+          onOpenTerminal={onOpenTerminal}
+          onOpenHistory={onOpenHistory}
+          onResume={onResume}
+          onDelete={onDelete}
+          deleting={deleting}
+          compact
+        />
       </div>
     </div>
   );
@@ -308,12 +337,16 @@ function TaskActions({
   onOpenTerminal,
   onOpenHistory,
   onResume,
+  onDelete,
+  deleting,
   compact = false,
 }: {
   task: DashboardTask;
   onOpenTerminal: (task: DashboardTask) => void;
   onOpenHistory: (task: DashboardTask) => void;
   onResume: (task: DashboardTask) => Promise<void>;
+  onDelete: (task: DashboardTask) => void;
+  deleting: boolean;
   compact?: boolean;
 }) {
   const [resuming, setResuming] = React.useState(false);
@@ -329,14 +362,12 @@ function TaskActions({
     }
   }
 
-  if (!hasPane && !hasSession) return null;
-
   return (
     <div className={`task-actions ${compact ? "compact-actions" : ""}`}>
       {hasPane ? (
         <button type="button" onClick={() => onOpenTerminal(task)} title="打开终端交互">
           <Terminal size={15} />
-          {!compact ? <span>交互</span> : null}
+          {!compact ? <span>会话</span> : null}
         </button>
       ) : null}
       {hasSession ? (
@@ -351,6 +382,10 @@ function TaskActions({
           {!compact ? <span>{resuming ? "启动中" : "继续"}</span> : null}
         </button>
       ) : null}
+      <button type="button" className="danger-action" onClick={() => onDelete(task)} disabled={deleting} title="删除任务">
+        <Trash2 size={15} />
+        {!compact ? <span>{deleting ? "删除中" : "删除"}</span> : null}
+      </button>
     </div>
   );
 }
@@ -447,7 +482,7 @@ function TerminalDialog({ task, onClose }: { task: DashboardTask; onClose: () =>
         <header className="modal-header">
           <div>
             <h2>{task.brief}</h2>
-            <p>Pane #{paneId} · 每 100ms 刷新最后 100 行</p>
+            <p>ecodex {shortId(paneId)} · 每 100ms 刷新终端输出</p>
           </div>
           <button className="close-button" onClick={onClose}>
             关闭
@@ -628,6 +663,10 @@ function formatDateTime(value: string) {
 
 function tailLines(text: string, count: number) {
   return text.split(/\r?\n/).slice(-count).join("\n").trim();
+}
+
+function shortId(value: string) {
+  return value.length <= 8 ? value : value.slice(-8);
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

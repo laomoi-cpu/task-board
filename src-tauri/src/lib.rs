@@ -2,17 +2,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
-const EASYCODEX_HOST: &str = "127.0.0.1";
-const EASYCODEX_PORT: u16 = 8765;
-const EASYCODEX_TOKEN: &str = "easycodex-dev-token";
-const EASYCODEX_INSTANCE: &str = "main";
+const ECODEX_HOST: &str = "127.0.0.1";
+const ECODEX_PORT: u16 = 8791;
+const ECODEX_PATH: &str = "../ecodex/target/debug/ecodex.exe";
 const COMPLETED_STATUS: &str = "已完成";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -64,6 +63,7 @@ struct AgentPane {
     title: String,
     display_title: Option<String>,
     codex_session_id: Option<String>,
+    aliases: Vec<String>,
     cwd: String,
     is_active: bool,
     is_working: bool,
@@ -84,37 +84,28 @@ struct Dashboard {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct EasyCodexEnvelope<T> {
+struct EcodexEnvelope<T> {
     ok: bool,
     data: Option<T>,
     error: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SessionTree {
-    panes: Vec<PaneSession>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PaneSession {
-    pane_id: String,
-    window_id: i64,
-    tab_id: i64,
-    title: String,
-    display_title: Option<String>,
-    codex_session_id: Option<String>,
+struct EcodexSession {
+    session_id: String,
+    aliases: Vec<String>,
+    pid: Option<u32>,
     cwd: String,
-    is_active: bool,
-    is_working: bool,
-    is_confirm: bool,
+    started_at_ms: u128,
+    output_bytes: usize,
+    running: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Snapshot {
-    text: Option<String>,
+struct EcodexTail {
+    text: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -129,6 +120,12 @@ struct TerminalSnapshot {
 #[serde(rename_all = "camelCase")]
 struct SendResult {
     sent: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteTaskResult {
+    deleted: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -186,10 +183,11 @@ fn load_dashboard() -> Result<Dashboard, String> {
 #[tauri::command]
 fn get_pane_snapshot(pane_id: String, lines: Option<u16>) -> Result<TerminalSnapshot, String> {
     let line_count = lines.unwrap_or(100).clamp(1, 1000);
-    let text = load_pane_snapshot(&pane_id, line_count)?;
+    let bytes = usize::from(line_count) * 160;
+    let text = load_ecodex_tail(&pane_id, bytes)?;
     Ok(TerminalSnapshot {
         pane_id,
-        text,
+        text: strip_ansi(&text),
         captured_at: now_rfc3339ish(),
     })
 }
@@ -199,25 +197,16 @@ fn send_pane_text(
     pane_id: String,
     text: String,
     enter: bool,
-    record_input: Option<bool>,
+    _record_input: Option<bool>,
 ) -> Result<SendResult, String> {
-    let path = format!(
-        "/api/instances/{EASYCODEX_INSTANCE}/panes/{}/send",
-        url_path_escape(&pane_id)
-    );
-    let body = json!({
+    let request = json!({
+        "type": "send",
+        "sessionId": pane_id,
         "text": text,
         "enter": enter,
-        "noPaste": true,
-        "recordInput": record_input,
     });
-    let envelope: EasyCodexEnvelope<Value> = easycodex_post_json(&path, &body)
-        .map_err(|err| format!("failed to send text to pane {pane_id}: {err}"))?;
-
-    if !envelope.ok {
-        return Err(format!("pane {pane_id} send returned ok=false: {:?}", envelope.error));
-    }
-
+    let _: Value = ecodex_request(&request)
+        .map_err(|err| format!("failed to send text to ecodex session: {err}"))?;
     Ok(SendResult { sent: true })
 }
 
@@ -226,30 +215,25 @@ fn resume_codex_session(session_id: String) -> Result<ResumeResult, String> {
     if !valid_codex_session_id(&session_id) {
         return Err("invalid codex session id".to_string());
     }
-    let path = format!(
-        "/api/codex/sessions/{}/open",
-        url_path_escape(&session_id)
-    );
-    let body = json!({
-        "instanceId": EASYCODEX_INSTANCE,
-        "newWindow": true,
-    });
-    let envelope: EasyCodexEnvelope<Value> = easycodex_post_json(&path, &body)
-        .map_err(|err| format!("failed to resume codex session {session_id}: {err}"))?;
-
-    if !envelope.ok {
-        return Err(format!("resume codex session returned ok=false: {:?}", envelope.error));
+    let ecodex = workspace_path(ECODEX_PATH);
+    if !ecodex.exists() {
+        return Err(format!("ecodex executable does not exist: {}", ecodex.display()));
     }
-
-    let data = envelope.data.unwrap_or(Value::Null);
-    let pane_id = data
-        .get("paneId")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let mut command = Command::new("powershell");
+    command
+        .arg("-NoProfile")
+        .arg("-Command")
+        .arg(format!(
+            "Start-Process -FilePath '{}' -ArgumentList @('--','resume','{}','--yolo')",
+            powershell_single_quote(&ecodex.display().to_string()),
+            powershell_single_quote(&session_id)
+        ));
+    command
+        .spawn()
+        .map_err(|err| format!("failed to start ecodex resume: {err}"))?;
 
     Ok(ResumeResult {
-        pane_id,
+        pane_id: session_id.clone(),
         codex_session_id: session_id,
     })
 }
@@ -266,6 +250,31 @@ fn get_codex_session_history(session_id: String) -> Result<CodexHistory, String>
         session_file: session_file.display().to_string(),
         messages,
     })
+}
+
+#[tauri::command]
+fn delete_task(task_id: i64) -> Result<DeleteTaskResult, String> {
+    let script_path = workspace_path(TASKTODO_PATH);
+    let output = Command::new("python")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .arg(&script_path)
+        .arg("delete")
+        .arg(task_id.to_string())
+        .arg("--force")
+        .output()
+        .map_err(|err| format!("failed to run tasktodo.py delete: {err}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!(
+            "tasktodo.py delete exited with {}: {}",
+            output.status,
+            if stderr.is_empty() { "no stderr" } else { &stderr }
+        ));
+    }
+
+    Ok(DeleteTaskResult { deleted: true })
 }
 
 fn load_tasks() -> Result<Vec<TaskTodoItem>, String> {
@@ -310,38 +319,28 @@ fn decode_tasktodo_stdout(bytes: &[u8]) -> String {
 }
 
 fn load_agents() -> Result<Vec<AgentPane>, String> {
-    let sessions_path = format!("/api/instances/{EASYCODEX_INSTANCE}/sessions");
-    let envelope: EasyCodexEnvelope<SessionTree> =
-        easycodex_get_json(&sessions_path).map_err(|err| format!("failed to query EasyCodex sessions: {err}"))?;
+    let request = json!({ "type": "list" });
+    let sessions: Vec<EcodexSession> =
+        ecodex_request(&request).map_err(|err| format!("failed to query ecodex sessions: {err}"))?;
 
-    if !envelope.ok {
-        return Err(format!("EasyCodex sessions returned ok=false: {:?}", envelope.error));
-    }
-
-    let tree = envelope
-        .data
-        .ok_or_else(|| "EasyCodex sessions response did not include data".to_string())?;
-
-    let mut agents = Vec::with_capacity(tree.panes.len());
-    for pane in tree.panes {
-        let snapshot_text = load_pane_snapshot(&pane.pane_id, 50).ok();
-        let detected_session = snapshot_text
-            .as_deref()
-            .and_then(codex_session_id_from_text);
-        let session_id = pane.codex_session_id.clone().or(detected_session);
-        let (status, source) = classify_agent(&pane, snapshot_text.as_deref());
+    let mut agents = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let raw_text = load_ecodex_tail(&session.session_id, 8000).ok();
+        let snapshot_text = raw_text.as_deref().map(strip_ansi);
+        let (status, source) = classify_ecodex_agent(&session, snapshot_text.as_deref());
 
         agents.push(AgentPane {
-            pane_id: pane.pane_id,
-            window_id: pane.window_id,
-            tab_id: pane.tab_id,
-            title: pane.title,
-            display_title: pane.display_title,
-            codex_session_id: session_id,
-            cwd: pane.cwd,
-            is_active: pane.is_active,
-            is_working: pane.is_working,
-            is_confirm: pane.is_confirm,
+            pane_id: session.session_id.clone(),
+            window_id: i64::from(session.pid.unwrap_or_default()),
+            tab_id: 0,
+            title: format!("ecodex {}", session.session_id),
+            display_title: Some(format!("ecodex {}", short_id(&session.session_id))),
+            codex_session_id: Some(session.session_id),
+            aliases: session.aliases,
+            cwd: session.cwd,
+            is_active: session.running,
+            is_working: status == AgentStatus::Working,
+            is_confirm: status == AgentStatus::Approval,
             status,
             status_source: source,
             last_text: snapshot_text,
@@ -351,43 +350,22 @@ fn load_agents() -> Result<Vec<AgentPane>, String> {
     Ok(agents)
 }
 
-fn load_pane_snapshot(pane_id: &str, lines: u16) -> Result<String, String> {
-    let path = format!(
-        "/api/instances/{EASYCODEX_INSTANCE}/panes/{}/snapshot?lines={lines}",
-        url_path_escape(pane_id),
-    );
-    let envelope: EasyCodexEnvelope<Snapshot> = easycodex_get_json(&path)
-        .map_err(|err| format!("failed to query pane {pane_id} snapshot: {err}"))?;
-
-    if !envelope.ok {
-        return Err(format!("pane {pane_id} snapshot returned ok=false: {:?}", envelope.error));
-    }
-
-    Ok(envelope
-        .data
-        .and_then(|data| data.text)
-        .unwrap_or_default())
+fn load_ecodex_tail(session_id: &str, bytes: usize) -> Result<String, String> {
+    let request = json!({
+        "type": "tail",
+        "sessionId": session_id,
+        "bytes": bytes,
+    });
+    let tail: EcodexTail = ecodex_request(&request)?;
+    Ok(tail.text)
 }
 
-fn easycodex_get_json<T>(path: &str) -> Result<EasyCodexEnvelope<T>, String>
+fn ecodex_request<T>(request_body: &Value) -> Result<T, String>
 where
     T: for<'de> Deserialize<'de>,
 {
-    let body = easycodex_request("GET", path, None)?;
-    serde_json::from_str(&body).map_err(|err| format!("failed to parse EasyCodex JSON: {err}"))
-}
-
-fn easycodex_post_json<T>(path: &str, request_body: &Value) -> Result<EasyCodexEnvelope<T>, String>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    let body = easycodex_request("POST", path, Some(&request_body.to_string()))?;
-    serde_json::from_str(&body).map_err(|err| format!("failed to parse EasyCodex JSON: {err}"))
-}
-
-fn easycodex_request(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
-    let mut stream = TcpStream::connect((EASYCODEX_HOST, EASYCODEX_PORT))
-        .map_err(|err| format!("failed to connect EasyCodex: {err}"))?;
+    let mut stream = TcpStream::connect((ECODEX_HOST, ECODEX_PORT))
+        .map_err(|err| format!("failed to connect ecodex at {ECODEX_HOST}:{ECODEX_PORT}: {err}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(4)))
         .map_err(|err| format!("failed to set read timeout: {err}"))?;
@@ -395,90 +373,41 @@ fn easycodex_request(method: &str, path: &str, body: Option<&str>) -> Result<Str
         .set_write_timeout(Some(Duration::from_secs(4)))
         .map_err(|err| format!("failed to set write timeout: {err}"))?;
 
-    let body = body.unwrap_or("");
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {EASYCODEX_HOST}:{EASYCODEX_PORT}\r\nAuthorization: Bearer {EASYCODEX_TOKEN}\r\nAccept: application/json\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.as_bytes().len(),
-        body
-    );
+    let request = format!("{}\n", request_body);
     stream
         .write_all(request.as_bytes())
-        .map_err(|err| format!("failed to write EasyCodex request: {err}"))?;
+        .map_err(|err| format!("failed to write ecodex request: {err}"))?;
 
-    let mut response = Vec::new();
-    stream
-        .read_to_end(&mut response)
-        .map_err(|err| format!("failed to read EasyCodex response: {err}"))?;
-
-    parse_http_response(&response)
-}
-
-fn parse_http_response(response: &[u8]) -> Result<String, String> {
-    let header_end = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| "invalid HTTP response: missing header terminator".to_string())?;
-    let header_text = String::from_utf8_lossy(&response[..header_end]);
-    let mut header_lines = header_text.lines();
-    let status_line = header_lines
-        .next()
-        .ok_or_else(|| "invalid HTTP response: missing status line".to_string())?;
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| format!("invalid HTTP status line: {status_line}"))?;
-    let headers = header_lines.collect::<Vec<_>>();
-    let body_bytes = &response[header_end + 4..];
-    let body = if headers.iter().any(|line| {
-        let lower = line.to_lowercase();
-        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
-    }) {
-        decode_chunked_body(body_bytes)?
-    } else {
-        body_bytes.to_vec()
-    };
-    let body_text = String::from_utf8(body).map_err(|err| format!("EasyCodex response was not utf-8: {err}"))?;
-    if !(200..300).contains(&status) {
-        return Err(format!("EasyCodex returned HTTP {status}: {body_text}"));
+    let mut response = String::new();
+    BufReader::new(stream)
+        .read_line(&mut response)
+        .map_err(|err| format!("failed to read ecodex response: {err}"))?;
+    let envelope: EcodexEnvelope<T> = serde_json::from_str(response.trim())
+        .map_err(|err| format!("failed to parse ecodex JSON: {err}"))?;
+    if !envelope.ok {
+        return Err(format!(
+            "ecodex returned ok=false: {}",
+            envelope
+                .error
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown error".to_string())
+        ));
     }
-    Ok(body_text)
-}
-
-fn decode_chunked_body(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut cursor = 0;
-    let mut output = Vec::new();
-    loop {
-        let line_end = find_crlf(bytes, cursor).ok_or_else(|| "invalid chunked body".to_string())?;
-        let size_text = String::from_utf8_lossy(&bytes[cursor..line_end]);
-        let size_hex = size_text.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_hex, 16).map_err(|err| format!("invalid chunk size: {err}"))?;
-        cursor = line_end + 2;
-        if size == 0 {
-            break;
-        }
-        if cursor + size > bytes.len() {
-            return Err("invalid chunked body: truncated chunk".to_string());
-        }
-        output.extend_from_slice(&bytes[cursor..cursor + size]);
-        cursor += size + 2;
-    }
-    Ok(output)
-}
-
-fn find_crlf(bytes: &[u8], start: usize) -> Option<usize> {
-    bytes
-        .get(start..)?
-        .windows(2)
-        .position(|window| window == b"\r\n")
-        .map(|offset| start + offset)
+    envelope
+        .data
+        .ok_or_else(|| "ecodex response did not include data".to_string())
 }
 
 fn merge_tasks(tasks: Vec<TaskTodoItem>, agents: &[AgentPane]) -> Vec<DashboardTask> {
-    let by_session: HashMap<String, &AgentPane> = agents
-        .iter()
-        .filter_map(|pane| pane.codex_session_id.as_ref().map(|id| (id.clone(), pane)))
-        .collect();
+    let mut by_session: HashMap<String, &AgentPane> = HashMap::new();
+    for pane in agents {
+        if let Some(id) = pane.codex_session_id.as_ref() {
+            by_session.insert(id.clone(), pane);
+        }
+        for alias in &pane.aliases {
+            by_session.insert(alias.clone(), pane);
+        }
+    }
 
     tasks
         .into_iter()
@@ -522,32 +451,16 @@ fn match_by_work_dir<'a>(task: &TaskTodoItem, agents: &'a [AgentPane]) -> Option
         .find(|pane| normalize_path(&pane.cwd) == task_dir)
 }
 
-fn classify_agent(pane: &PaneSession, text: Option<&str>) -> (AgentStatus, String) {
-    if pane.is_working {
-        return (AgentStatus::Working, "easycodex isWorking".to_string());
-    }
-    if pane.is_confirm {
-        return (AgentStatus::Approval, "easycodex isConfirm".to_string());
+fn classify_ecodex_agent(session: &EcodexSession, text: Option<&str>) -> (AgentStatus, String) {
+    if !session.running {
+        return (AgentStatus::IdleOrDone, "ecodex process exited".to_string());
     }
 
-    let haystack = format!(
-        "{}\n{}\n{}",
-        pane.title,
-        pane.display_title.as_deref().unwrap_or(""),
-        text.unwrap_or("")
-    );
+    let haystack = text.unwrap_or("");
     let lower = haystack.to_lowercase();
-    if ["working", "thinking", "running"]
-        .iter()
-        .any(|marker| lower.contains(marker))
-        || ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒"]
-            .iter()
-            .any(|frame| haystack.contains(frame))
-    {
-        return (AgentStatus::Working, "pane text/title".to_string());
-    }
-
     if [
+        "do you trust",
+        "press enter to continue",
         "confirm",
         "approval",
         "approve",
@@ -560,40 +473,20 @@ fn classify_agent(pane: &PaneSession, text: Option<&str>) -> (AgentStatus, Strin
     .iter()
     .any(|marker| lower.contains(marker))
     {
-        return (AgentStatus::Approval, "pane text/title".to_string());
+        return (AgentStatus::Approval, "ecodex terminal text".to_string());
     }
 
-    (AgentStatus::IdleOrDone, "matched pane idle".to_string())
-}
-
-fn codex_session_id_from_text(text: &str) -> Option<String> {
-    let fields = text.split_whitespace().collect::<Vec<_>>();
-    for (index, field) in fields.iter().enumerate() {
-        let command = field.trim_matches(|ch| ch == '"' || ch == '\'').to_lowercase();
-        if (command == "codex" || command == "codex.exe")
-            && fields
-                .get(index + 1)
-                .is_some_and(|next| next.eq_ignore_ascii_case("resume"))
-        {
-            if let Some(candidate) = fields.get(index + 2) {
-                let cleaned = clean_session_candidate(candidate);
-                if valid_codex_session_id(&cleaned) {
-                    return Some(cleaned);
-                }
-            }
-        }
+    if ["working", "thinking", "running", "executing", "tool"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒"]
+            .iter()
+            .any(|frame| haystack.contains(frame))
+    {
+        return (AgentStatus::Working, "ecodex terminal text".to_string());
     }
 
-    text.split(|ch: char| ch.is_whitespace() || "\"'()[]{}<>.,;:|".contains(ch))
-        .rev()
-        .map(clean_session_candidate)
-        .find(|candidate| valid_codex_session_id(candidate))
-}
-
-fn clean_session_candidate(value: &str) -> String {
-    value
-        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
-        .to_string()
+    (AgentStatus::IdleOrDone, "ecodex running idle".to_string())
 }
 
 fn valid_codex_session_id(value: &str) -> bool {
@@ -791,6 +684,70 @@ fn normalize_path(value: &str) -> String {
     text.to_lowercase()
 }
 
+fn strip_ansi(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == 0x1b {
+            index += 1;
+            if index >= bytes.len() {
+                break;
+            }
+            match bytes[index] {
+                b'[' => {
+                    index += 1;
+                    while index < bytes.len() {
+                        let byte = bytes[index];
+                        index += 1;
+                        if (0x40..=0x7e).contains(&byte) {
+                            break;
+                        }
+                    }
+                }
+                b']' => {
+                    index += 1;
+                    while index < bytes.len() {
+                        if bytes[index] == 0x07 {
+                            index += 1;
+                            break;
+                        }
+                        if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'\\') {
+                            index += 2;
+                            break;
+                        }
+                        index += 1;
+                    }
+                }
+                _ => index += 1,
+            }
+            continue;
+        }
+
+        if let Some(ch) = value[index..].chars().next() {
+            if ch != '\u{0}' {
+                output.push(ch);
+            }
+            index += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    output
+}
+
+fn short_id(value: &str) -> String {
+    if value.len() <= 8 {
+        value.to_string()
+    } else {
+        value[value.len() - 8..].to_string()
+    }
+}
+
+fn powershell_single_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
 fn workspace_path(relative: &str) -> PathBuf {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir.join("..").join(relative)
@@ -808,10 +765,6 @@ fn now_rfc3339ish() -> String {
     }
 }
 
-fn url_path_escape(value: &str) -> String {
-    value.replace('%', "%25").replace('/', "%2F")
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -820,7 +773,8 @@ pub fn run() {
             get_pane_snapshot,
             send_pane_text,
             get_codex_session_history,
-            resume_codex_session
+            resume_codex_session,
+            delete_task
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
