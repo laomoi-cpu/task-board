@@ -5,8 +5,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
 const GIT_TOOLS_ADD_PATH: &str = "../git_tools/add.py";
@@ -130,13 +131,45 @@ struct DeleteTaskResult {
     deleted: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LaunchWorktreeResult {
+struct WorktreeLaunchResult {
     target: String,
     work_dir: String,
     created_worktree: bool,
     started: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeJobSnapshot {
+    job_id: String,
+    target: String,
+    work_dir: String,
+    create_worktree: bool,
+    start_ecodex: bool,
+    status: WorktreeJobStatus,
+    message: String,
+    log: Vec<String>,
+    result: Option<WorktreeLaunchResult>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum WorktreeJobStatus {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+struct WorktreeJob {
+    snapshot: WorktreeJobSnapshot,
+}
+
+#[derive(Clone, Default)]
+struct AppState {
+    worktree_jobs: Arc<Mutex<HashMap<String, WorktreeJob>>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -295,55 +328,242 @@ fn delete_task(task_id: i64) -> Result<DeleteTaskResult, String> {
 }
 
 #[tauri::command]
-fn launch_worktree_ecodex(
+fn start_worktree_launch(
+    state: tauri::State<'_, AppState>,
     target: String,
     create_worktree: bool,
-) -> Result<LaunchWorktreeResult, String> {
-    if !ALLOWED_WORKTREES.contains(&target.as_str()) {
-        return Err(format!(
-            "invalid worktree target {target}; allowed: {}",
-            ALLOWED_WORKTREES.join(", ")
-        ));
-    }
-
-    let ecodex = workspace_path(ECODEX_PATH);
-    if !ecodex.exists() {
-        return Err(format!(
-            "ecodex executable does not exist: {}",
-            ecodex.display()
-        ));
-    }
+    start_ecodex: bool,
+) -> Result<WorktreeJobSnapshot, String> {
+    validate_worktree_target(&target)?;
 
     let work_dir = projects_root().join(&target);
+    let job_id = format!("worktree-{}", now_ms());
+    let snapshot = WorktreeJobSnapshot {
+        job_id: job_id.clone(),
+        target: target.clone(),
+        work_dir: work_dir.display().to_string(),
+        create_worktree,
+        start_ecodex,
+        status: WorktreeJobStatus::Running,
+        message: "准备中".to_string(),
+        log: Vec::new(),
+        result: None,
+    };
+
+    {
+        let mut jobs = state.worktree_jobs.lock().unwrap();
+        jobs.insert(
+            job_id.clone(),
+            WorktreeJob {
+                snapshot: snapshot.clone(),
+            },
+        );
+    }
+
+    let jobs = Arc::clone(&state.worktree_jobs);
+    std::thread::spawn(move || {
+        run_worktree_job(jobs, job_id, target, create_worktree, start_ecodex);
+    });
+
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn get_worktree_launch_job(
+    state: tauri::State<'_, AppState>,
+    job_id: String,
+) -> Result<WorktreeJobSnapshot, String> {
+    let jobs = state.worktree_jobs.lock().unwrap();
+    jobs.get(&job_id)
+        .map(|job| job.snapshot.clone())
+        .ok_or_else(|| format!("unknown worktree launch job: {job_id}"))
+}
+
+fn run_worktree_job(
+    jobs: Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: String,
+    target: String,
+    create_worktree: bool,
+    start_ecodex: bool,
+) {
+    let work_dir = projects_root().join(&target);
     if create_worktree {
+        set_worktree_job_message(&jobs, &job_id, "正在创建 worktree");
         let add_script = workspace_path(GIT_TOOLS_ADD_PATH);
         if !add_script.exists() {
-            return Err(format!(
-                "git_tools add.py does not exist: {}",
-                add_script.display()
-            ));
+            fail_worktree_job(
+                &jobs,
+                &job_id,
+                format!("git_tools add.py does not exist: {}", add_script.display()),
+            );
+            return;
         }
 
-        let output = Command::new("python")
+        let mut child = match Command::new("python")
             .env("PYTHONIOENCODING", "utf-8")
             .env("PYTHONUTF8", "1")
             .arg(&add_script)
             .arg(&target)
             .arg("-y")
-            .output()
-            .map_err(|err| format!("failed to run git_tools add.py: {err}"))?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) => {
+                fail_worktree_job(
+                    &jobs,
+                    &job_id,
+                    format!("failed to run git_tools add.py: {err}"),
+                );
+                return;
+            }
+        };
 
-        if !output.status.success() {
-            return Err(format!(
-                "git_tools add.py exited with {}: {}",
-                output.status,
-                command_output_summary(&output.stdout, &output.stderr)
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(spawn_worktree_log_reader(
+                Arc::clone(&jobs),
+                job_id.clone(),
+                stdout,
             ));
         }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(spawn_worktree_log_reader(
+                Arc::clone(&jobs),
+                job_id.clone(),
+                stderr,
+            ));
+        }
+
+        match child.wait() {
+            Ok(status) if status.success() => {
+                set_worktree_job_message(&jobs, &job_id, "worktree 创建完成");
+            }
+            Ok(status) => {
+                for reader in readers {
+                    let _ = reader.join();
+                }
+                fail_worktree_job(
+                    &jobs,
+                    &job_id,
+                    format!("git_tools add.py exited with {status}"),
+                );
+                return;
+            }
+            Err(err) => {
+                for reader in readers {
+                    let _ = reader.join();
+                }
+                fail_worktree_job(
+                    &jobs,
+                    &job_id,
+                    format!("failed to wait git_tools add.py: {err}"),
+                );
+                return;
+            }
+        }
+
+        for reader in readers {
+            let _ = reader.join();
+        }
+    } else if !work_dir.is_dir() {
+        fail_worktree_job(
+            &jobs,
+            &job_id,
+            format!("work directory does not exist: {}", work_dir.display()),
+        );
+        return;
+    }
+
+    if start_ecodex {
+        set_worktree_job_message(&jobs, &job_id, "正在启动 ecodex");
+        if let Err(err) = start_ecodex_process(&work_dir) {
+            fail_worktree_job(&jobs, &job_id, err);
+            return;
+        }
+    }
+
+    complete_worktree_job(
+        &jobs,
+        &job_id,
+        WorktreeLaunchResult {
+            target,
+            work_dir: work_dir.display().to_string(),
+            created_worktree: create_worktree,
+            started: start_ecodex,
+        },
+    );
+}
+
+#[tauri::command]
+fn launch_worktree_ecodex(
+    target: String,
+    create_worktree: bool,
+) -> Result<WorktreeLaunchResult, String> {
+    validate_worktree_target(&target)?;
+    let work_dir = projects_root().join(&target);
+    if create_worktree {
+        run_add_worktree_blocking(&target)?;
     } else if !work_dir.is_dir() {
         return Err(format!(
             "work directory does not exist: {}",
             work_dir.display()
+        ));
+    }
+    start_ecodex_process(&work_dir)?;
+    Ok(WorktreeLaunchResult {
+        target,
+        work_dir: work_dir.display().to_string(),
+        created_worktree: create_worktree,
+        started: true,
+    })
+}
+
+fn validate_worktree_target(target: &str) -> Result<(), String> {
+    if !ALLOWED_WORKTREES.contains(&target) {
+        return Err(format!(
+            "invalid worktree target {target}; allowed: {}",
+            ALLOWED_WORKTREES.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn run_add_worktree_blocking(target: &str) -> Result<(), String> {
+    let add_script = workspace_path(GIT_TOOLS_ADD_PATH);
+    if !add_script.exists() {
+        return Err(format!(
+            "git_tools add.py does not exist: {}",
+            add_script.display()
+        ));
+    }
+
+    let output = Command::new("python")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .arg(&add_script)
+        .arg(target)
+        .arg("-y")
+        .output()
+        .map_err(|err| format!("failed to run git_tools add.py: {err}"))?;
+
+    if !output.status.success() {
+        return Err(format!(
+            "git_tools add.py exited with {}: {}",
+            output.status,
+            command_output_summary(&output.stdout, &output.stderr)
+        ));
+    }
+    Ok(())
+}
+
+fn start_ecodex_process(work_dir: &Path) -> Result<(), String> {
+    let ecodex = workspace_path(ECODEX_PATH);
+    if !ecodex.exists() {
+        return Err(format!(
+            "ecodex executable does not exist: {}",
+            ecodex.display()
         ));
     }
 
@@ -356,13 +576,74 @@ fn launch_worktree_ecodex(
     command
         .spawn()
         .map_err(|err| format!("failed to start ecodex: {err}"))?;
+    Ok(())
+}
 
-    Ok(LaunchWorktreeResult {
-        target,
-        work_dir: work_dir.display().to_string(),
-        created_worktree: create_worktree,
-        started: true,
+fn spawn_worktree_log_reader<R>(
+    jobs: Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: String,
+    reader: R,
+) -> std::thread::JoinHandle<()>
+where
+    R: std::io::Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        for line in reader.lines().map_while(|line| line.ok()) {
+            push_worktree_job_log(&jobs, &job_id, line);
+        }
     })
+}
+
+fn set_worktree_job_message(
+    jobs: &Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: &str,
+    message: impl Into<String>,
+) {
+    if let Some(job) = jobs.lock().unwrap().get_mut(job_id) {
+        job.snapshot.message = message.into();
+    }
+}
+
+fn push_worktree_job_log(
+    jobs: &Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: &str,
+    line: String,
+) {
+    if let Some(job) = jobs.lock().unwrap().get_mut(job_id) {
+        job.snapshot.message = line.clone();
+        job.snapshot.log.push(line);
+        if job.snapshot.log.len() > 200 {
+            job.snapshot.log.remove(0);
+        }
+    }
+}
+
+fn fail_worktree_job(
+    jobs: &Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: &str,
+    message: impl Into<String>,
+) {
+    if let Some(job) = jobs.lock().unwrap().get_mut(job_id) {
+        job.snapshot.status = WorktreeJobStatus::Failed;
+        job.snapshot.message = message.into();
+    }
+}
+
+fn complete_worktree_job(
+    jobs: &Arc<Mutex<HashMap<String, WorktreeJob>>>,
+    job_id: &str,
+    result: WorktreeLaunchResult,
+) {
+    if let Some(job) = jobs.lock().unwrap().get_mut(job_id) {
+        job.snapshot.status = WorktreeJobStatus::Succeeded;
+        job.snapshot.message = if result.started {
+            "ecodex 已启动".to_string()
+        } else {
+            "完成，未启动 ecodex".to_string()
+        };
+        job.snapshot.result = Some(result);
+    }
 }
 
 fn load_tasks() -> Result<Vec<TaskTodoItem>, String> {
@@ -902,9 +1183,17 @@ fn now_rfc3339ish() -> String {
     }
 }
 
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             load_dashboard,
             get_pane_snapshot,
@@ -912,7 +1201,9 @@ pub fn run() {
             get_codex_session_history,
             resume_codex_session,
             delete_task,
-            launch_worktree_ecodex
+            launch_worktree_ecodex,
+            start_worktree_launch,
+            get_worktree_launch_job
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -92,6 +92,20 @@ type LaunchWorktreeResult = {
   started: boolean;
 };
 
+type WorktreeJobStatus = "running" | "succeeded" | "failed";
+
+type WorktreeJobSnapshot = {
+  jobId: string;
+  target: string;
+  workDir: string;
+  createWorktree: boolean;
+  startEcodex: boolean;
+  status: WorktreeJobStatus;
+  message: string;
+  log: string[];
+  result?: LaunchWorktreeResult | null;
+};
+
 const REFRESH_MS = 30_000;
 const WORKTREE_OPTIONS: WorktreeName[] = ["mgame3", "mgame4", "mgame5", "mgame6"];
 const IN_PROGRESS = "进行中";
@@ -107,6 +121,7 @@ function App() {
   const [deletingTaskId, setDeletingTaskId] = React.useState<number | null>(null);
   const [worktreeDialogOpen, setWorktreeDialogOpen] = React.useState(false);
   const [launchingTarget, setLaunchingTarget] = React.useState<WorktreeName | null>(null);
+  const [worktreeJob, setWorktreeJob] = React.useState<WorktreeJobSnapshot | null>(null);
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -152,20 +167,51 @@ function App() {
   );
 
   const launchWorktree = React.useCallback(
-    async (target: WorktreeName, createWorktree: boolean) => {
+    async (target: WorktreeName, createWorktree: boolean, startEcodex: boolean) => {
       setLaunchingTarget(target);
       try {
-        await invoke<LaunchWorktreeResult>("launch_worktree_ecodex", { target, createWorktree });
-        setWorktreeDialogOpen(false);
-        await load(false);
+        const job = await invoke<WorktreeJobSnapshot>("start_worktree_launch", { target, createWorktree, startEcodex });
+        setWorktreeJob(job);
       } catch (error) {
         setFatalError(String(error));
-      } finally {
         setLaunchingTarget(null);
+        setWorktreeJob(null);
       }
     },
-    [load],
+    [],
   );
+
+  React.useEffect(() => {
+    if (!worktreeJob || worktreeJob.status !== "running") return;
+    let cancelled = false;
+    let timer = 0;
+
+    async function poll() {
+      if (!worktreeJob || cancelled) return;
+      let shouldContinue = false;
+      try {
+        const next = await invoke<WorktreeJobSnapshot>("get_worktree_launch_job", { jobId: worktreeJob.jobId });
+        if (cancelled) return;
+        setWorktreeJob(next);
+        if (next.status === "running") {
+          shouldContinue = true;
+        } else {
+          setLaunchingTarget(null);
+          void load(false);
+        }
+      } finally {
+        if (!cancelled && shouldContinue) {
+          timer = window.setTimeout(poll, 600);
+        }
+      }
+    }
+
+    timer = window.setTimeout(poll, 400);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [load, worktreeJob]);
 
   return (
     <main className="app-shell">
@@ -277,9 +323,13 @@ function App() {
       {worktreeDialogOpen ? (
         <WorktreeDialog
           launchingTarget={launchingTarget}
-          onLaunch={(target, createWorktree) => void launchWorktree(target, createWorktree)}
+          job={worktreeJob}
+          onLaunch={(target, createWorktree, startEcodex) => void launchWorktree(target, createWorktree, startEcodex)}
           onClose={() => {
-            if (!launchingTarget) setWorktreeDialogOpen(false);
+            if (!launchingTarget) {
+              setWorktreeDialogOpen(false);
+              setWorktreeJob(null);
+            }
           }}
         />
       ) : null}
@@ -289,14 +339,18 @@ function App() {
 
 function WorktreeDialog({
   launchingTarget,
+  job,
   onLaunch,
   onClose,
 }: {
   launchingTarget: WorktreeName | null;
-  onLaunch: (target: WorktreeName, createWorktree: boolean) => void;
+  job: WorktreeJobSnapshot | null;
+  onLaunch: (target: WorktreeName, createWorktree: boolean, startEcodex: boolean) => void;
   onClose: () => void;
 }) {
   const [createWorktree, setCreateWorktree] = React.useState(false);
+  const [startEcodex, setStartEcodex] = React.useState(true);
+  const busy = Boolean(launchingTarget);
 
   return (
     <div className="modal-backdrop">
@@ -304,39 +358,84 @@ function WorktreeDialog({
         <header className="modal-header">
           <div>
             <h2>选择工作目录</h2>
-            <p>{createWorktree ? "会先执行 git_tools/add.py，然后在该目录启动 ecodex --yolo" : "直接在已存在的工作目录启动 ecodex --yolo"}</p>
+            <p>{worktreeLaunchSummary(createWorktree, startEcodex)}</p>
           </div>
-          <button className="close-button" onClick={onClose} disabled={Boolean(launchingTarget)}>
+          <button className="close-button" onClick={onClose} disabled={busy}>
             关闭
           </button>
         </header>
-        <label className="worktree-toggle">
-          <input
-            type="checkbox"
-            checked={createWorktree}
-            disabled={Boolean(launchingTarget)}
-            onChange={(event) => setCreateWorktree(event.target.checked)}
-          />
-          <span>新建 worktree</span>
-        </label>
+        <div className="worktree-toggles">
+          <label className="worktree-toggle">
+            <input
+              type="checkbox"
+              checked={createWorktree}
+              disabled={busy}
+              onChange={(event) => setCreateWorktree(event.target.checked)}
+            />
+            <span>新建 worktree</span>
+          </label>
+          <label className="worktree-toggle">
+            <input
+              type="checkbox"
+              checked={startEcodex}
+              disabled={busy}
+              onChange={(event) => setStartEcodex(event.target.checked)}
+            />
+            <span>启动 ecodex</span>
+          </label>
+        </div>
         <div className="worktree-options">
           {WORKTREE_OPTIONS.map((target) => (
             <button
               key={target}
               type="button"
-              onClick={() => onLaunch(target, createWorktree)}
-              disabled={Boolean(launchingTarget)}
+              onClick={() => onLaunch(target, createWorktree, startEcodex)}
+              disabled={busy}
               className={launchingTarget === target ? "launching" : ""}
             >
               <Terminal size={18} />
               <span>{target}</span>
-              <small>{launchingTarget === target ? "启动中" : `C:\\projects\\${target}`}</small>
+              <small>{launchingTarget === target ? job?.message || "处理中" : `C:\\projects\\${target}`}</small>
             </button>
           ))}
         </div>
+        {job ? <WorktreeProgress job={job} /> : null}
       </section>
     </div>
   );
+}
+
+function WorktreeProgress({ job }: { job: WorktreeJobSnapshot }) {
+  return (
+    <div className={`worktree-progress ${job.status}`}>
+      <div className="worktree-progress-header">
+        <strong>{job.message}</strong>
+        <span>{worktreeStatusLabel(job.status)}</span>
+      </div>
+      <p>
+        {job.target} · {job.createWorktree ? "新建 worktree" : "使用现有目录"} · {job.startEcodex ? "启动 ecodex" : "不启动 ecodex"}
+      </p>
+      {job.log.length ? <pre>{job.log.slice(-10).join("\n")}</pre> : null}
+    </div>
+  );
+}
+
+function worktreeLaunchSummary(createWorktree: boolean, startEcodex: boolean) {
+  if (createWorktree && startEcodex) return "会先执行 git_tools/add.py，然后在该目录启动 ecodex --yolo";
+  if (createWorktree) return "只执行 git_tools/add.py 创建 worktree，不启动 ecodex";
+  if (startEcodex) return "直接在已存在的工作目录启动 ecodex --yolo";
+  return "只检查并选择已存在的工作目录，不启动 ecodex";
+}
+
+function worktreeStatusLabel(status: WorktreeJobStatus) {
+  switch (status) {
+    case "running":
+      return "进行中";
+    case "succeeded":
+      return "完成";
+    case "failed":
+      return "失败";
+  }
 }
 
 function FocusTask({

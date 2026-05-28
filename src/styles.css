@@ -548,12 +548,18 @@ button {
   margin: 12px 16px 0;
 }
 
+.worktree-toggles {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 14px 16px 0;
+}
+
 .worktree-toggle {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   width: fit-content;
-  margin: 14px 16px 0;
   color: #253246;
   font-size: 13px;
   font-weight: 700;
@@ -622,6 +628,65 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.worktree-progress {
+  margin: 0 16px 16px;
+  padding: 12px;
+  border: 1px solid #d8e1ec;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.worktree-progress.succeeded {
+  border-color: #88cdbd;
+  background: #f0fbf7;
+}
+
+.worktree-progress.failed {
+  border-color: #e5aaa8;
+  background: #fff3f2;
+}
+
+.worktree-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.worktree-progress-header strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.worktree-progress-header span {
+  color: #647386;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.worktree-progress p {
+  margin: 6px 0 0;
+  color: #647386;
+  font-size: 12px;
+}
+
+.worktree-progress pre {
+  max-height: 160px;
+  margin: 10px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 7px;
+  background: #111820;
+  color: #d4e1ef;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
 }
 
 .terminal-live {
