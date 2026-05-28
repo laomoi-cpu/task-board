@@ -28,12 +28,19 @@ pub struct CreateWorkerRequest {
     pub name: Option<String>,
     pub work_dir: String,
     pub session_id: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendWorkerMessage {
     pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWorkerModelRequest {
+    pub model: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,6 +96,7 @@ pub struct WorkerSnapshot {
     pub name: String,
     pub work_dir: String,
     pub session_id: Option<String>,
+    pub model: String,
     pub pid: u32,
     pub running: bool,
     pub status: WorkerStatus,
@@ -146,7 +154,8 @@ impl WorkerManager {
             .name
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| short_id(&id));
-        let codex = CodexAppServer::start(work_dir, input.session_id).await?;
+        let model = normalize_model(input.model);
+        let codex = CodexAppServer::start(work_dir, input.session_id, model.clone()).await?;
         let worker = Arc::new(Worker {
             id: id.clone(),
             name,
@@ -159,6 +168,7 @@ impl WorkerManager {
             name: snapshot.name.clone(),
             work_dir: snapshot.work_dir.clone(),
             session_id: snapshot.session_id.clone(),
+            model: snapshot.model.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
             self.attach_existing_tasks_by_session(&id, session_id)?;
@@ -196,6 +206,26 @@ impl WorkerManager {
             .cloned()
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
         worker.codex().send_user_message(text)
+    }
+
+    pub async fn set_model(&self, id: &str, model: String) -> Result<WorkerSnapshot> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        worker.codex().set_model(model);
+        let snapshot = worker.snapshot();
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+            model: snapshot.model.clone(),
+        })?;
+        Ok(snapshot)
     }
 
     pub async fn open_cmd(&self, id: &str) -> Result<OpenCmdResult> {
@@ -299,7 +329,13 @@ impl WorkerManager {
                 );
                 continue;
             }
-            match CodexAppServer::start(work_dir, persisted.session_id.clone()).await {
+            match CodexAppServer::start(
+                work_dir,
+                persisted.session_id.clone(),
+                persisted.model.clone(),
+            )
+            .await
+            {
                 Ok(codex) => {
                     let worker = Arc::new(Worker {
                         id: persisted.id.clone(),
@@ -315,6 +351,7 @@ impl WorkerManager {
                         name: snapshot.name.clone(),
                         work_dir: snapshot.work_dir.clone(),
                         session_id: snapshot.session_id.clone(),
+                        model: snapshot.model.clone(),
                     })?;
                     if let Some(session_id) = snapshot.session_id.as_deref() {
                         self.attach_existing_tasks_by_session(&persisted.id, session_id)?;
@@ -376,10 +413,11 @@ impl WorkerManager {
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
         let current = worker.codex();
         let work_dir = PathBuf::from(current.cwd());
+        let model = current.model();
         current.stop();
         drop(current);
 
-        let codex = CodexAppServer::start(work_dir, Some(session_id)).await?;
+        let codex = CodexAppServer::start(work_dir, Some(session_id), model).await?;
         {
             let mut handle = worker.codex.write().unwrap();
             *handle = codex;
@@ -390,6 +428,7 @@ impl WorkerManager {
             name: snapshot.name.clone(),
             work_dir: snapshot.work_dir.clone(),
             session_id: snapshot.session_id.clone(),
+            model: snapshot.model.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
             self.attach_existing_tasks_by_session(id, session_id)?;
@@ -436,6 +475,7 @@ impl Worker {
             name: self.name.clone(),
             work_dir: codex.cwd(),
             session_id: codex.session_id(),
+            model: codex.model(),
             pid: codex.pid(),
             running: codex.is_running(),
             status,
@@ -526,6 +566,13 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
 fn task_api_base_url() -> String {
     let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
     format!("http://{addr}")
+}
+
+fn normalize_model(model: Option<String>) -> String {
+    model
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "gpt-5.5".to_string())
 }
 
 fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {

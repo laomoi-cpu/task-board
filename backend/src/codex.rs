@@ -25,10 +25,15 @@ pub struct CodexAppServer {
     events: Mutex<VecDeque<Value>>,
     next_id: Mutex<u64>,
     resume_session_id: Option<String>,
+    model: Mutex<String>,
 }
 
 impl CodexAppServer {
-    pub async fn start(cwd: PathBuf, resume_session_id: Option<String>) -> Result<Arc<Self>> {
+    pub async fn start(
+        cwd: PathBuf,
+        resume_session_id: Option<String>,
+        model: String,
+    ) -> Result<Arc<Self>> {
         let mut command = codex_command(vec![
             "app-server".to_string(),
             "--listen".to_string(),
@@ -68,6 +73,7 @@ impl CodexAppServer {
             events: Mutex::new(VecDeque::new()),
             next_id: Mutex::new(1),
             resume_session_id,
+            model: Mutex::new(normalize_model(model)),
         });
 
         start_stdout_reader(Arc::clone(&server), stdout);
@@ -86,6 +92,14 @@ impl CodexAppServer {
 
     pub fn session_id(&self) -> Option<String> {
         self.session_id.lock().unwrap().clone()
+    }
+
+    pub fn model(&self) -> String {
+        self.model.lock().unwrap().clone()
+    }
+
+    pub fn set_model(&self, model: String) {
+        *self.model.lock().unwrap() = normalize_model(model);
     }
 
     pub fn is_running(&self) -> bool {
@@ -115,6 +129,7 @@ impl CodexAppServer {
             .clone()
             .ok_or_else(|| anyhow!("codex app-server thread is not ready"))?;
         self.push_event(json!({ "type": "user_message", "text": text }));
+        let model = self.model();
         self.request(
             "turn/start",
             json!({
@@ -123,7 +138,7 @@ impl CodexAppServer {
                 "cwd": self.cwd.display().to_string(),
                 "approvalPolicy": "never",
                 "sandboxPolicy": { "type": "dangerFullAccess" },
-                "model": "gpt-5.5",
+                "model": model,
                 "effort": "medium"
             }),
             Duration::from_secs(30),
@@ -162,7 +177,7 @@ impl CodexAppServer {
             .flatten();
         let result = self.request(
             "thread/start",
-            build_thread_start_params(&self.cwd, resume_file.as_deref()),
+            build_thread_start_params(&self.cwd, &self.model(), resume_file.as_deref()),
             Duration::from_secs(30),
         )?;
         self.update_thread_from_value(&result);
@@ -331,7 +346,7 @@ fn codex_command(args: Vec<String>) -> Command {
     command
 }
 
-fn build_thread_start_params(cwd: &Path, resume_file: Option<&Path>) -> Value {
+fn build_thread_start_params(cwd: &Path, model: &str, resume_file: Option<&Path>) -> Value {
     let mut config = serde_json::Map::new();
     if let Some(resume_file) = resume_file {
         config.insert(
@@ -341,7 +356,7 @@ fn build_thread_start_params(cwd: &Path, resume_file: Option<&Path>) -> Value {
     }
 
     json!({
-        "model": "gpt-5.5",
+        "model": model,
         "modelProvider": null,
         "profile": null,
         "cwd": cwd.display().to_string(),
@@ -354,6 +369,15 @@ fn build_thread_start_params(cwd: &Path, resume_file: Option<&Path>) -> Value {
         "includeApplyPatchTool": null,
         "experimentalRawEvents": false
     })
+}
+
+fn normalize_model(model: String) -> String {
+    let model = model.trim();
+    if model.is_empty() {
+        "gpt-5.5".to_string()
+    } else {
+        model.to_string()
+    }
 }
 
 pub fn render_event(event: &Value) -> Option<String> {
@@ -451,6 +475,7 @@ mod tests {
     fn thread_start_params_include_resume_file() {
         let params = build_thread_start_params(
             Path::new("C:\\projects\\mgame"),
+            "gpt-5.5",
             Some(Path::new(
                 "C:\\Users\\admin\\.codex\\sessions\\session.jsonl",
             )),

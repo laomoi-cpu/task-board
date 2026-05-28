@@ -19,7 +19,7 @@ use task_store::{TaskCreate, TaskPatch, TaskStore};
 use tower_http::cors::CorsLayer;
 use workers::{
     AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
-    WorkerManager,
+    SetWorkerModelRequest, WorkerManager,
 };
 
 #[derive(Clone)]
@@ -116,6 +116,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/events", get(worker_events))
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
+        .route("/api/workers/:id/model", post(set_worker_model))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
         .route(
             "/api/workers/:id/resume-session",
@@ -316,6 +317,15 @@ async fn send_worker_message(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.workers.send(&id, input.text).await?;
     Ok(Json(json!({ "ok": true, "data": { "sent": true } })))
+}
+
+async fn set_worker_model(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<SetWorkerModelRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.set_model(&id, input.model).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
 }
 
 async fn resume_worker_session(

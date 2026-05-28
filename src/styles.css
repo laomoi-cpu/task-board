@@ -634,6 +634,24 @@ button:disabled {
   color: #2f3a49;
 }
 
+.worker-model-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.worker-model-row span {
+  color: #46566b;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.worker-model-row input {
+  min-width: 0;
+}
+
 .compact-button {
   display: inline-flex;
   align-items: center;

@@ -49,6 +49,7 @@ type Worker = {
   name: string;
   workDir: string;
   sessionId?: string | null;
+  model: string;
   pid: number;
   running: boolean;
   status: WorkerStatus;
@@ -83,6 +84,8 @@ const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
 let activeApiBase = API_BASES[0];
 const REFRESH_MS = 30000;
 const DEFAULT_WORK_DIR = "C:\\projects\\mgame";
+const DEFAULT_CODEX_MODEL = "gpt-5.5";
+const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
@@ -457,6 +460,7 @@ function TaskDialog({
 function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [name, setName] = React.useState("");
   const [workDir, setWorkDir] = React.useState(DEFAULT_WORK_DIR);
+  const [model, setModel] = React.useState(DEFAULT_CODEX_MODEL);
   const [sessions, setSessions] = React.useState<CodexSession[]>([]);
   const [sessionId, setSessionId] = React.useState("");
   const [loadingSessions, setLoadingSessions] = React.useState(false);
@@ -488,6 +492,7 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
         body: JSON.stringify({
           name: name || null,
           workDir,
+          model,
           sessionId: sessionId || null,
         }),
       });
@@ -517,6 +522,10 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
               {loadingSessions ? "读取中" : "读取"}
             </button>
           </div>
+        </label>
+        <label>
+          <span>Model</span>
+          <input list="codex-model-options" value={model} onChange={(event) => setModel(event.target.value)} />
         </label>
         <div className="session-list">
           <label className="session-option">
@@ -554,6 +563,7 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
+  const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -561,6 +571,7 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
 
   React.useEffect(() => {
     setCurrentWorker(worker);
+    setModel(worker.model || DEFAULT_CODEX_MODEL);
   }, [worker]);
 
   const refresh = React.useCallback(async () => {
@@ -636,6 +647,25 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function saveModel() {
+    if (!model.trim()) return;
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/model`, {
+        method: "POST",
+        body: JSON.stringify({ model }),
+      });
+      setCurrentWorker(nextWorker);
+      setModel(nextWorker.model);
+      onChanged();
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function resumeHistorySession(item: WorkerTaskHistory) {
     if (!item.sessionId) return;
     if (!window.confirm(`让 worker 恢复会话 ${item.sessionId}?`)) return;
@@ -692,6 +722,13 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
         <button className="ghost-button compact-button" onClick={() => setHistoryOpen((value) => !value)}>
           <History size={15} />
           历史
+        </button>
+      </div>
+      <div className="worker-model-row">
+        <span>Model</span>
+        <input list="codex-model-options" value={model} onChange={(event) => setModel(event.target.value)} />
+        <button disabled={busy || !model.trim() || model === currentWorker.model} onClick={() => void saveModel()}>
+          保存
         </button>
       </div>
       {historyOpen ? (
@@ -870,6 +907,11 @@ function taskTitlePreview(value: string) {
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
+    <datalist id="codex-model-options">
+      {CODEX_MODEL_OPTIONS.map((model) => (
+        <option value={model} key={model} />
+      ))}
+    </datalist>
     <App />
   </React.StrictMode>,
 );
