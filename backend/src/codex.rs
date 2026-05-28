@@ -1,0 +1,362 @@
+use anyhow::{anyhow, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::BufRead,
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::Duration,
+};
+
+pub struct CodexAppServer {
+    session_id: Mutex<Option<String>>,
+    thread_id: Mutex<Option<String>>,
+    cwd: PathBuf,
+    pid: u32,
+    stdin: Mutex<ChildStdin>,
+    child: Mutex<Child>,
+    running: Arc<AtomicBool>,
+    pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
+    events: Mutex<VecDeque<Value>>,
+    next_id: Mutex<u64>,
+}
+
+impl CodexAppServer {
+    pub async fn start(cwd: PathBuf, resume_session_id: Option<String>) -> Result<Arc<Self>> {
+        let mut command = codex_command(vec![
+            "app-server".to_string(),
+            "--listen".to_string(),
+            "stdio://".to_string(),
+        ]);
+        command
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = command
+            .spawn()
+            .context("failed to spawn codex app-server")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("codex app-server stdin unavailable"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("codex app-server stdout unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("codex app-server stderr unavailable"))?;
+
+        let server = Arc::new(Self {
+            session_id: Mutex::new(resume_session_id),
+            thread_id: Mutex::new(None),
+            cwd,
+            pid: child.id(),
+            stdin: Mutex::new(stdin),
+            child: Mutex::new(child),
+            running: Arc::new(AtomicBool::new(true)),
+            pending: Mutex::new(HashMap::new()),
+            events: Mutex::new(VecDeque::new()),
+            next_id: Mutex::new(1),
+        });
+
+        start_stdout_reader(Arc::clone(&server), stdout);
+        start_stderr_reader(Arc::clone(&server), stderr);
+        server.initialize()?;
+        Ok(server)
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn cwd(&self) -> String {
+        self.cwd.display().to_string()
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.session_id.lock().unwrap().clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    pub fn events(&self, limit: usize) -> Vec<String> {
+        let events = self.events.lock().unwrap();
+        let skip = events.len().saturating_sub(limit);
+        events
+            .iter()
+            .skip(skip)
+            .map(render_event)
+            .collect::<Vec<_>>()
+    }
+
+    pub fn stop(&self) {
+        let _ = self.child.lock().unwrap().kill();
+        self.running.store(false, Ordering::SeqCst);
+    }
+
+    pub fn send_user_message(&self, text: String) -> Result<()> {
+        let thread_id = self
+            .thread_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("codex app-server thread is not ready"))?;
+        self.push_event(json!({ "type": "user_message", "text": text }));
+        self.request(
+            "turn/start",
+            json!({
+                "threadId": thread_id,
+                "input": [{ "type": "text", "text": text }],
+                "cwd": self.cwd.display().to_string(),
+                "approvalPolicy": "never",
+                "sandboxPolicy": { "type": "dangerFullAccess" },
+                "model": "gpt-5.5",
+                "effort": "medium"
+            }),
+            Duration::from_secs(30),
+        )?;
+        Ok(())
+    }
+
+    fn initialize(&self) -> Result<()> {
+        self.request(
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": "task-board-backend",
+                    "title": "Task Board Backend",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "capabilities": { "experimentalApi": true }
+            }),
+            Duration::from_secs(30),
+        )?;
+        self.notify("initialized", Value::Null)?;
+        let result = self.request(
+            "thread/start",
+            json!({
+                "model": "gpt-5.5",
+                "modelProvider": null,
+                "profile": null,
+                "cwd": self.cwd.display().to_string(),
+                "approvalPolicy": "never",
+                "sandbox": "danger-full-access",
+                "config": null,
+                "baseInstructions": null,
+                "developerInstructions": null,
+                "compactPrompt": null,
+                "includeApplyPatchTool": null,
+                "experimentalRawEvents": false
+            }),
+            Duration::from_secs(30),
+        )?;
+        self.update_thread_from_value(&result);
+        self.push_event(json!({ "type": "backend_ready", "text": "worker ready" }));
+        Ok(())
+    }
+
+    fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let id = {
+            let mut next_id = self.next_id.lock().unwrap();
+            let id = *next_id;
+            *next_id += 1;
+            id
+        };
+        let (tx, rx) = mpsc::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        if let Err(err) = self.write_json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        })) {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(err);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(err)) => Err(anyhow!(err)),
+            Err(_) => {
+                self.pending.lock().unwrap().remove(&id);
+                Err(anyhow!("{method} timed out"))
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) -> Result<()> {
+        self.write_json(json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        }))
+    }
+
+    fn write_json(&self, value: Value) -> Result<()> {
+        let mut stdin = self.stdin.lock().unwrap();
+        use std::io::Write;
+        writeln!(stdin, "{}", serde_json::to_string(&value)?)?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn handle_line(&self, line: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+            self.push_event(json!({ "type": "raw", "text": line }));
+            return;
+        };
+        if let Some(id) = value.get("id").and_then(Value::as_u64) {
+            if value.get("method").is_some() {
+                self.handle_request(id, &value);
+                return;
+            }
+            let result = if let Some(error) = value.get("error") {
+                Err(error.to_string())
+            } else {
+                Ok(value.get("result").cloned().unwrap_or(Value::Null))
+            };
+            if let Some(sender) = self.pending.lock().unwrap().remove(&id) {
+                let _ = sender.send(result);
+            }
+            return;
+        }
+        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "codex/event" || method.starts_with("codex/event/") {
+            if let Some(msg) = value.get("params").and_then(|params| params.get("msg")) {
+                self.update_thread_from_value(msg);
+                self.push_event(msg.clone());
+                return;
+            }
+        }
+        self.update_thread_from_value(&value);
+        self.push_event(value);
+    }
+
+    fn handle_request(&self, id: u64, value: &Value) {
+        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+        let result = if method == "item/commandExecution/requestApproval"
+            || method == "execCommandApproval"
+        {
+            json!({ "decision": "denied" })
+        } else if method == "item/fileChange/requestApproval" || method == "applyPatchApproval" {
+            json!({ "decision": "denied" })
+        } else if method == "mcpServer/elicitation/request" {
+            json!({ "action": "decline", "content": null, "_meta": null })
+        } else {
+            json!({})
+        };
+        let _ = self.write_json(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        self.push_event(value.clone());
+    }
+
+    fn update_thread_from_value(&self, value: &Value) {
+        let thread = value
+            .get("thread")
+            .or_else(|| value.get("params").and_then(|params| params.get("thread")));
+        if let Some(thread) = thread {
+            if let Some(id) = thread
+                .get("id")
+                .or_else(|| thread.get("sessionId"))
+                .and_then(Value::as_str)
+            {
+                *self.thread_id.lock().unwrap() = Some(id.to_string());
+                *self.session_id.lock().unwrap() = Some(id.to_string());
+            }
+        }
+    }
+
+    fn push_event(&self, value: Value) {
+        let mut events = self.events.lock().unwrap();
+        events.push_back(value);
+        while events.len() > 500 {
+            events.pop_front();
+        }
+    }
+}
+
+fn start_stdout_reader(server: Arc<CodexAppServer>, stdout: impl std::io::Read + Send + 'static) {
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(stdout);
+        for line in reader.lines().map_while(|line| line.ok()) {
+            server.handle_line(&line);
+        }
+        server.running.store(false, Ordering::SeqCst);
+        server.push_event(json!({ "type": "backend_exit", "text": "codex stdout closed" }));
+    });
+}
+
+fn start_stderr_reader(server: Arc<CodexAppServer>, stderr: impl std::io::Read + Send + 'static) {
+    std::thread::spawn(move || {
+        let reader = std::io::BufReader::new(stderr);
+        for line in reader.lines().map_while(|line| line.ok()) {
+            server.push_event(json!({ "type": "stderr", "text": line }));
+        }
+    });
+}
+
+fn codex_command(args: Vec<String>) -> Command {
+    #[cfg(windows)]
+    {
+        let codex_cmd = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|path| path.join("npm").join("codex.cmd"))
+            .filter(|path| path.exists());
+        if let Some(codex_cmd) = codex_cmd {
+            let mut command = Command::new("cmd.exe");
+            command.arg("/d").arg("/c").arg(codex_cmd);
+            for arg in args {
+                command.arg(arg);
+            }
+            return command;
+        }
+    }
+    let mut command = Command::new("codex");
+    for arg in args {
+        command.arg(arg);
+    }
+    command
+}
+
+pub fn render_event(event: &Value) -> String {
+    let event_type = event
+        .get("type")
+        .or_else(|| event.get("method"))
+        .and_then(Value::as_str)
+        .unwrap_or("event");
+    let label = match event_type {
+        "backend_ready" | "backend_exit" => "System",
+        "stderr" => "Stderr",
+        "thread/started" | "thread_started" => "Session",
+        "task_started" | "task_complete" | "turn_aborted" => "Status",
+        "agent_reasoning" | "agent_reasoning_delta" => "Reasoning",
+        "agent_message" | "agent_message_delta" => "Assistant",
+        "user_message" => "User",
+        "exec_command_begin" | "exec_command_started" | "exec_command" => "Command",
+        "exec_command_output" | "exec_command_output_delta" => "Command output",
+        "exec_command_end" | "exec_command_completed" => "Command",
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => "Approval",
+        _ => "Event",
+    };
+    let text = event
+        .get("text")
+        .or_else(|| event.get("message"))
+        .or_else(|| event.get("content"))
+        .or_else(|| event.get("delta"))
+        .or_else(|| event.get("summary"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if text.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label}: {text}")
+    }
+}

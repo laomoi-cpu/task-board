@@ -1,0 +1,276 @@
+use crate::{
+    codex::CodexAppServer,
+    task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore},
+};
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct WorkerManager {
+    workers: Arc<RwLock<HashMap<String, Arc<Worker>>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkerRequest {
+    pub name: Option<String>,
+    pub work_dir: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendWorkerMessage {
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignTaskRequest {
+    pub brief: String,
+    pub detail: Option<String>,
+    pub create_worktree: bool,
+    #[serde(default)]
+    pub clear_context: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssignTaskResult {
+    pub task_id: i64,
+    pub worker_id: String,
+    pub sent: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerSnapshot {
+    pub id: String,
+    pub name: String,
+    pub work_dir: String,
+    pub session_id: Option<String>,
+    pub pid: u32,
+    pub running: bool,
+    pub status: WorkerStatus,
+    pub assigned_task_ids: Vec<i64>,
+    pub recent_events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerStatus {
+    Working,
+    Attention,
+    Idle,
+    Offline,
+}
+
+pub struct Worker {
+    id: String,
+    name: String,
+    assigned_task_ids: RwLock<Vec<i64>>,
+    codex: Arc<CodexAppServer>,
+}
+
+impl WorkerManager {
+    pub fn new() -> Self {
+        Self {
+            workers: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub async fn list(&self) -> Vec<WorkerSnapshot> {
+        let workers = self.workers.read().await;
+        workers.values().map(|worker| worker.snapshot()).collect()
+    }
+
+    pub async fn get(&self, id: &str) -> Option<WorkerSnapshot> {
+        self.workers
+            .read()
+            .await
+            .get(id)
+            .map(|worker| worker.snapshot())
+    }
+
+    pub async fn create(&self, input: CreateWorkerRequest) -> Result<WorkerSnapshot> {
+        let work_dir = PathBuf::from(&input.work_dir);
+        if !work_dir.is_dir() {
+            return Err(anyhow!("workDir does not exist: {}", work_dir.display()));
+        }
+        let id = Uuid::new_v4().to_string();
+        let name = input
+            .name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| short_id(&id));
+        let codex = CodexAppServer::start(work_dir, input.session_id).await?;
+        let worker = Arc::new(Worker {
+            id: id.clone(),
+            name,
+            assigned_task_ids: RwLock::new(Vec::new()),
+            codex,
+        });
+        let snapshot = worker.snapshot();
+        self.workers.write().await.insert(id, worker);
+        Ok(snapshot)
+    }
+
+    pub async fn stop(&self, id: &str) -> Result<bool> {
+        let worker = self.workers.write().await.remove(id);
+        if let Some(worker) = worker {
+            worker.codex.stop();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub async fn events(&self, id: &str) -> Option<Vec<String>> {
+        self.workers
+            .read()
+            .await
+            .get(id)
+            .map(|worker| worker.codex.events(300))
+    }
+
+    pub async fn send(&self, id: &str, text: String) -> Result<()> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        worker.codex.send_user_message(text)
+    }
+
+    pub async fn assign_task(
+        &self,
+        worker_id: &str,
+        input: AssignTaskRequest,
+        tasks: &TaskStore,
+    ) -> Result<AssignTaskResult> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(worker_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {worker_id} not found"))?;
+        if input.clear_context {
+            return Err(anyhow!(
+                "clearContext is reserved for a future new-thread implementation"
+            ));
+        }
+
+        let task = tasks.create(TaskCreate {
+            brief: input.brief.clone(),
+            status: Some(TaskStatus::InProgress),
+            detail: input.detail.clone(),
+            assignee: Some("codex".to_string()),
+            session_id: worker.codex.session_id(),
+            work_dir: Some(worker.codex.cwd()),
+            git_branch: None,
+        })?;
+        let _ = tasks.update(
+            task.id,
+            TaskPatch {
+                session_id: Some(worker.codex.session_id()),
+                ..TaskPatch::default()
+            },
+        )?;
+        worker.assigned_task_ids.write().await.push(task.id);
+        let prompt = build_assignment_prompt(&task.brief, input.detail.as_deref(), task.id);
+        worker.codex.send_user_message(prompt)?;
+        Ok(AssignTaskResult {
+            task_id: task.id,
+            worker_id: worker_id.to_string(),
+            sent: true,
+        })
+    }
+}
+
+impl Worker {
+    fn snapshot(&self) -> WorkerSnapshot {
+        let recent_events = self.codex.events(20);
+        let status = classify_worker_status(self.codex.is_running(), &recent_events);
+        let assigned_task_ids = self
+            .assigned_task_ids
+            .try_read()
+            .map(|items| items.clone())
+            .unwrap_or_default();
+        WorkerSnapshot {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            work_dir: self.codex.cwd(),
+            session_id: self.codex.session_id(),
+            pid: self.codex.pid(),
+            running: self.codex.is_running(),
+            status,
+            assigned_task_ids,
+            recent_events,
+        }
+    }
+}
+
+fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> String {
+    format!(
+        r#"你现在接到一个新任务。
+
+任务 ID: {task_id}
+任务摘要:
+{brief}
+
+详细需求:
+{detail}
+
+要求:
+1. 先使用 $tasktodo 注册或更新任务，并确认任务状态为 进行中。
+2. 如果需要计划，请先输出计划并等待确认。
+3. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
+4. 完成开发和自测后，把任务状态更新为 待合并。
+5. 所有改动保持在当前工作目录内。
+"#,
+        detail = detail.unwrap_or("-")
+    )
+}
+
+fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {
+    if !running {
+        return WorkerStatus::Offline;
+    }
+    let recent = events
+        .iter()
+        .rev()
+        .take(8)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+    if recent.contains("approval")
+        || recent.contains("计划")
+        || recent.contains("confirm")
+        || recent.contains("待确认")
+        || recent.contains("task_complete")
+    {
+        WorkerStatus::Attention
+    } else if recent.contains("reasoning")
+        || recent.contains("command")
+        || recent.contains("working")
+        || recent.contains("status")
+    {
+        WorkerStatus::Working
+    } else {
+        WorkerStatus::Idle
+    }
+}
+
+fn short_id(value: &str) -> String {
+    if value.len() <= 8 {
+        value.to_string()
+    } else {
+        value[value.len() - 8..].to_string()
+    }
+}
