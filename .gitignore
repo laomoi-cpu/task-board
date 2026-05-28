@@ -4,6 +4,7 @@ src-tauri/target/
 src-tauri/target-gen/
 src-tauri/gen/
 backend/target/
+backend/data/
 *.png
 *.log
 *.tmp
