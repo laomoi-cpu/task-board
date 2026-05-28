@@ -68,9 +68,10 @@ const DEFAULT_WORK_DIR = "C:\\projects\\mgame";
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
   let lastError: unknown = null;
+  const timeoutMs = requestTimeoutMs(path, init);
   for (const base of candidates) {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1800);
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`${base}${path}`, {
         headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
@@ -90,6 +91,13 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+function requestTimeoutMs(path: string, init?: RequestInit) {
+  const method = String(init?.method ?? "GET").toUpperCase();
+  if (method !== "GET") return 120000;
+  if (path.startsWith("/codex-sessions")) return 15000;
+  return 5000;
 }
 
 function App() {
