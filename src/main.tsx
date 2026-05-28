@@ -429,15 +429,24 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
 }
 
 function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; onClose: () => void; onChanged: () => void }) {
+  const [currentWorker, setCurrentWorker] = React.useState(worker);
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const eventRef = React.useRef<HTMLDivElement | null>(null);
 
+  React.useEffect(() => {
+    setCurrentWorker(worker);
+  }, [worker]);
+
   const refresh = React.useCallback(async () => {
-    const next = await api<string[]>(`/workers/${worker.id}/events`);
+    const [next, nextWorker] = await Promise.all([
+      api<string[]>(`/workers/${worker.id}/events`),
+      api<Worker>(`/workers/${worker.id}`),
+    ]);
     setEvents(next);
+    setCurrentWorker(nextWorker);
   }, [worker.id]);
 
   React.useEffect(() => {
@@ -470,10 +479,10 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   }
 
   async function stop() {
-    if (!window.confirm(`停止 worker ${worker.name}?`)) return;
+    if (!window.confirm(`停止 worker ${currentWorker.name}?`)) return;
     setBusy(true);
     try {
-      await api(`/workers/${worker.id}`, { method: "DELETE" });
+      await api(`/workers/${currentWorker.id}`, { method: "DELETE" });
       onChanged();
       onClose();
     } catch (err) {
@@ -484,10 +493,10 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   }
 
   async function openCmd() {
-    if (!worker.sessionId) return;
+    if (!currentWorker.sessionId) return;
     setBusy(true);
     try {
-      await openCodexResumeCmd(worker);
+      await openCodexResumeCmd(currentWorker);
       setError("");
     } catch (err) {
       setError(String(err));
@@ -498,15 +507,15 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
 
   return (
     <Modal
-      title={worker.name}
-      subtitle={`${workerStatusLabel(worker.status)} · ${worker.sessionId || `pid ${worker.pid}`} · ${worker.workDir}`}
+      title={currentWorker.name}
+      subtitle={`${currentWorker.sessionId || `pid ${currentWorker.pid}`} · ${currentWorker.workDir}`}
       onClose={onClose}
       actions={
         <button
           className="icon-button small-icon"
           onClick={() => void openCmd()}
-          disabled={busy || !worker.sessionId}
-          title={worker.sessionId ? "在 cmd 中 resume 这个 Codex session" : "等待 session id"}
+          disabled={busy || !currentWorker.sessionId}
+          title={currentWorker.sessionId ? "在 cmd 中 resume 这个 Codex session" : "等待 session id"}
         >
           <SquareTerminal size={16} />
         </button>
@@ -514,6 +523,10 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
       wide
     >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+      <div className={`worker-status-pill ${currentWorker.status}`}>
+        <StatusDot status={currentWorker.status} />
+        <span>{workerStatusLabel(currentWorker.status)}</span>
+      </div>
       <div className="worker-events" ref={eventRef}>
         {events.map((event, index) => (
           <div className="event-line" key={`${index}-${event}`}>
@@ -534,9 +547,9 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
             if (event.key === "Enter") void send();
           }}
           placeholder="输入消息，回车发送"
-          disabled={busy || !worker.running}
+          disabled={busy || !currentWorker.running}
         />
-        <button className="primary-button" onClick={() => void send()} disabled={busy || !text.trim() || !worker.running}>
+        <button className="primary-button" onClick={() => void send()} disabled={busy || !text.trim() || !currentWorker.running}>
           <Send size={15} />
           发送
         </button>

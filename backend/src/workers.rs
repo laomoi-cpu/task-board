@@ -314,29 +314,67 @@ fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {
     if !running {
         return WorkerStatus::Offline;
     }
-    let recent = events
-        .iter()
-        .rev()
-        .take(8)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n")
-        .to_lowercase();
-    if recent.contains("approval")
-        || recent.contains("计划")
-        || recent.contains("confirm")
-        || recent.contains("待确认")
-        || recent.contains("task_complete")
-    {
+
+    let mut turn_running = false;
+    let mut needs_attention = false;
+    for event in events {
+        if event == "Status: started" {
+            turn_running = true;
+            needs_attention = false;
+        } else if event == "Status: completed" {
+            turn_running = false;
+            needs_attention = false;
+        } else if event == "Status: aborted" || event.starts_with("Approval:") {
+            turn_running = false;
+            needs_attention = true;
+        }
+    }
+
+    if needs_attention {
         WorkerStatus::Attention
-    } else if recent.contains("reasoning")
-        || recent.contains("command")
-        || recent.contains("working")
-        || recent.contains("status")
-    {
+    } else if turn_running {
         WorkerStatus::Working
     } else {
         WorkerStatus::Idle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_status_tracks_structured_turn_events() {
+        let events = vec![
+            "System: worker ready".to_string(),
+            "Status: started".to_string(),
+        ];
+        assert!(matches!(
+            classify_worker_status(true, &events),
+            WorkerStatus::Working
+        ));
+
+        let events = vec![
+            "Status: started".to_string(),
+            "Assistant: done".to_string(),
+            "Status: completed".to_string(),
+        ];
+        assert!(matches!(
+            classify_worker_status(true, &events),
+            WorkerStatus::Idle
+        ));
+    }
+
+    #[test]
+    fn worker_status_marks_aborted_or_approval_as_attention() {
+        assert!(matches!(
+            classify_worker_status(true, &["Status: aborted".to_string()]),
+            WorkerStatus::Attention
+        ));
+        assert!(matches!(
+            classify_worker_status(true, &["Approval: command".to_string()]),
+            WorkerStatus::Attention
+        ));
     }
 }
 

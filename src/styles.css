@@ -561,6 +561,40 @@ button:disabled {
   margin-top: 16px;
 }
 
+.worker-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  min-height: 30px;
+  margin-bottom: 10px;
+  border: 1px solid #d6dde7;
+  border-radius: 999px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #46566b;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.worker-status-pill.working {
+  border-color: #8fd6c5;
+  background: #e8fbf6;
+  color: #06785d;
+}
+
+.worker-status-pill.attention {
+  border-color: #f0b9bd;
+  background: #fff1f2;
+  color: #a3232d;
+}
+
+.worker-status-pill.offline {
+  border-color: #c4ccd7;
+  background: #eef2f6;
+  color: #2f3a49;
+}
+
 .worker-events {
   height: calc(100vh - 250px);
   min-height: 380px;
