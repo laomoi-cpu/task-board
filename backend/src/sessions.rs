@@ -51,7 +51,7 @@ pub fn read_session_events(session_id: &str, limit: usize) -> Result<Vec<String>
     Ok(events.into_iter().collect())
 }
 
-fn find_session_file(session_id: &str) -> Result<Option<PathBuf>> {
+pub fn find_session_file(session_id: &str) -> Result<Option<PathBuf>> {
     let mut sessions = Vec::new();
     let root = codex_sessions_root();
     if root.exists() {

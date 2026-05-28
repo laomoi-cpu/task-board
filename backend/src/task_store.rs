@@ -59,6 +59,7 @@ pub struct Task {
     pub status: TaskStatus,
     pub detail: Option<String>,
     pub assignee: Option<String>,
+    pub worker_id: Option<String>,
     pub session_id: Option<String>,
     pub work_dir: Option<String>,
     pub git_branch: Option<String>,
@@ -75,6 +76,7 @@ pub struct TaskCreate {
     pub status: Option<TaskStatus>,
     pub detail: Option<String>,
     pub assignee: Option<String>,
+    pub worker_id: Option<String>,
     pub session_id: Option<String>,
     pub work_dir: Option<String>,
     pub git_branch: Option<String>,
@@ -87,6 +89,7 @@ pub struct TaskPatch {
     pub status: Option<TaskStatus>,
     pub detail: Option<Option<String>>,
     pub assignee: Option<Option<String>>,
+    pub worker_id: Option<Option<String>>,
     pub session_id: Option<Option<String>>,
     pub work_dir: Option<Option<String>>,
     pub git_branch: Option<Option<String>>,
@@ -113,6 +116,7 @@ impl TaskStore {
                 status TEXT NOT NULL,
                 detail TEXT,
                 assignee TEXT,
+                worker_id TEXT,
                 session_id TEXT,
                 work_dir TEXT,
                 git_branch TEXT,
@@ -123,6 +127,7 @@ impl TaskStore {
             );
             "#,
         )?;
+        ensure_task_column(&conn, "worker_id", "TEXT")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -132,7 +137,7 @@ impl TaskStore {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, brief, status, detail, assignee, session_id, work_dir, git_branch,
+            SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
                    start_time, end_time, created_at, updated_at
             FROM tasks
             WHERE status != '已完成'
@@ -159,16 +164,17 @@ impl TaskStore {
         conn.execute(
             r#"
             INSERT INTO tasks (
-                brief, status, detail, assignee, session_id, work_dir, git_branch,
+                brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
                 start_time, end_time, created_at, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
             params![
                 brief,
                 status.as_str(),
                 input.detail,
                 assignee,
+                input.worker_id,
                 input.session_id,
                 input.work_dir,
                 input.git_branch,
@@ -212,6 +218,9 @@ impl TaskStore {
         } else {
             task.assignee = normalize_assignee(task.status, task.assignee);
         }
+        if let Some(value) = input.worker_id {
+            task.worker_id = value;
+        }
         if let Some(value) = input.session_id {
             task.session_id = value;
         }
@@ -226,15 +235,17 @@ impl TaskStore {
         conn.execute(
             r#"
             UPDATE tasks
-            SET brief = ?1, status = ?2, detail = ?3, assignee = ?4, session_id = ?5,
-                work_dir = ?6, git_branch = ?7, start_time = ?8, end_time = ?9, updated_at = ?10
-            WHERE id = ?11
+            SET brief = ?1, status = ?2, detail = ?3, assignee = ?4, worker_id = ?5,
+                session_id = ?6, work_dir = ?7, git_branch = ?8, start_time = ?9,
+                end_time = ?10, updated_at = ?11
+            WHERE id = ?12
             "#,
             params![
                 task.brief,
                 task.status.as_str(),
                 task.detail,
                 task.assignee,
+                task.worker_id,
                 task.session_id,
                 task.work_dir,
                 task.git_branch,
@@ -257,10 +268,38 @@ impl TaskStore {
         self.get_locked(&conn, id)
     }
 
+    pub fn active_task_ids_for_worker(&self, worker_id: &str) -> Result<Vec<i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id
+            FROM tasks
+            WHERE worker_id = ?1 AND status != '已完成'
+            ORDER BY updated_at DESC, id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([worker_id], |row| row.get(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn attach_worker_by_session(&self, session_id: &str, worker_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            UPDATE tasks
+            SET worker_id = ?1, updated_at = ?2
+            WHERE session_id = ?3 AND worker_id IS NULL
+            "#,
+            params![worker_id, now(), session_id],
+        )?;
+        Ok(())
+    }
+
     fn get_locked(&self, conn: &Connection, id: i64) -> Result<Option<Task>> {
         conn.query_row(
             r#"
-            SELECT id, brief, status, detail, assignee, session_id, work_dir, git_branch,
+            SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
                    start_time, end_time, created_at, updated_at
             FROM tasks
             WHERE id = ?1
@@ -311,16 +350,32 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         })?,
         detail: row.get(3)?,
         assignee: row.get(4)?,
-        session_id: row.get(5)?,
-        work_dir: row.get(6)?,
-        git_branch: row.get(7)?,
-        start_time: row.get(8)?,
-        end_time: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
+        worker_id: row.get(5)?,
+        session_id: row.get(6)?,
+        work_dir: row.get(7)?,
+        git_branch: row.get(8)?,
+        start_time: row.get(9)?,
+        end_time: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
 fn now() -> String {
     Utc::now().to_rfc3339()
+}
+
+fn ensure_task_column(conn: &Connection, name: &str, sql_type: &str) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(tasks)")?;
+    let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for column in columns {
+        if column? == name {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        &format!("ALTER TABLE tasks ADD COLUMN {name} {sql_type}"),
+        [],
+    )?;
+    Ok(())
 }

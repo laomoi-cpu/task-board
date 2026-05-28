@@ -1,6 +1,7 @@
 mod codex;
 mod sessions;
 mod task_store;
+mod worker_store;
 mod workers;
 
 use anyhow::Result;
@@ -92,9 +93,10 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| PathBuf::from("data"));
     std::fs::create_dir_all(&data_dir)?;
 
+    let tasks = Arc::new(TaskStore::open(data_dir.join("task_board.db"))?);
     let state = AppState {
-        tasks: Arc::new(TaskStore::open(data_dir.join("task_board.db"))?),
-        workers: WorkerManager::new(),
+        tasks: Arc::clone(&tasks),
+        workers: WorkerManager::open(data_dir.join("workers.db"), tasks).await?,
     };
 
     let app = Router::new()
@@ -156,6 +158,7 @@ async fn task_api() -> Json<serde_json::Value> {
                     "status": "待领取",
                     "detail": "详细需求",
                     "assignee": "codex",
+                    "workerId": "optional",
                     "sessionId": "optional",
                     "workDir": "optional"
                 },
@@ -180,8 +183,13 @@ async fn list_tasks(State(state): State<AppState>) -> Result<Json<serde_json::Va
 
 async fn create_task(
     State(state): State<AppState>,
-    Json(input): Json<TaskCreate>,
+    Json(mut input): Json<TaskCreate>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if input.worker_id.is_none() {
+        if let Some(session_id) = input.session_id.as_deref() {
+            input.worker_id = state.workers.worker_for_session(session_id)?;
+        }
+    }
     Ok(Json(json!({
         "ok": true,
         "data": state.tasks.create(input)?,
@@ -202,8 +210,11 @@ async fn get_task(
 async fn update_task(
     State(state): State<AppState>,
     Path(id): Path<i64>,
-    Json(input): Json<TaskPatch>,
+    Json(mut input): Json<TaskPatch>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(Some(session_id)) = input.session_id.as_ref() {
+        attach_worker_id_from_session(&state, &mut input.worker_id, Some(session_id))?;
+    }
     let task = state
         .tasks
         .update(id, input)?
@@ -307,14 +318,28 @@ async fn assign_task(
             "createWorktree is reserved for the Rust worktree backend and no longer calls git_tools",
         ));
     }
-    let result = state
-        .workers
-        .assign_task(&worker_id, input, &state.tasks)
-        .await?;
+    let result = state.workers.assign_task(&worker_id, input).await?;
     Ok(Json(json!({ "ok": true, "data": result })))
 }
 
 fn task_api_base_url() -> String {
     let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
     format!("http://{addr}")
+}
+
+fn attach_worker_id_from_session(
+    state: &AppState,
+    worker_id: &mut Option<Option<String>>,
+    session_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if worker_id.is_some() {
+        return Ok(());
+    }
+    let Some(session_id) = session_id else {
+        return Ok(());
+    };
+    if let Some(owner) = state.workers.worker_for_session(session_id)? {
+        *worker_id = Some(Some(owner));
+    }
+    Ok(())
 }

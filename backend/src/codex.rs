@@ -1,9 +1,10 @@
+use crate::sessions;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     io::BufRead,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -23,6 +24,7 @@ pub struct CodexAppServer {
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
     events: Mutex<VecDeque<Value>>,
     next_id: Mutex<u64>,
+    resume_session_id: Option<String>,
 }
 
 impl CodexAppServer {
@@ -55,7 +57,7 @@ impl CodexAppServer {
             .ok_or_else(|| anyhow!("codex app-server stderr unavailable"))?;
 
         let server = Arc::new(Self {
-            session_id: Mutex::new(resume_session_id),
+            session_id: Mutex::new(resume_session_id.clone()),
             thread_id: Mutex::new(None),
             cwd,
             pid: child.id(),
@@ -65,6 +67,7 @@ impl CodexAppServer {
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             next_id: Mutex::new(1),
+            resume_session_id,
         });
 
         start_stdout_reader(Arc::clone(&server), stdout);
@@ -142,22 +145,24 @@ impl CodexAppServer {
             Duration::from_secs(30),
         )?;
         self.notify("initialized", Value::Null)?;
+        let resume_file = self
+            .resume_session_id
+            .as_deref()
+            .map(|session_id| {
+                let path = sessions::find_session_file(session_id)?;
+                if path.is_none() {
+                    self.push_event(json!({
+                        "type": "backend_ready",
+                        "text": format!("resume file not found for {session_id}; starting a new Codex thread")
+                    }));
+                }
+                Ok::<_, anyhow::Error>(path)
+            })
+            .transpose()?
+            .flatten();
         let result = self.request(
             "thread/start",
-            json!({
-                "model": "gpt-5.5",
-                "modelProvider": null,
-                "profile": null,
-                "cwd": self.cwd.display().to_string(),
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
-                "config": null,
-                "baseInstructions": null,
-                "developerInstructions": null,
-                "compactPrompt": null,
-                "includeApplyPatchTool": null,
-                "experimentalRawEvents": false
-            }),
+            build_thread_start_params(&self.cwd, resume_file.as_deref()),
             Duration::from_secs(30),
         )?;
         self.update_thread_from_value(&result);
@@ -326,6 +331,31 @@ fn codex_command(args: Vec<String>) -> Command {
     command
 }
 
+fn build_thread_start_params(cwd: &Path, resume_file: Option<&Path>) -> Value {
+    let mut config = serde_json::Map::new();
+    if let Some(resume_file) = resume_file {
+        config.insert(
+            "experimental_resume".to_string(),
+            Value::String(resume_file.display().to_string()),
+        );
+    }
+
+    json!({
+        "model": "gpt-5.5",
+        "modelProvider": null,
+        "profile": null,
+        "cwd": cwd.display().to_string(),
+        "approvalPolicy": "never",
+        "sandbox": "danger-full-access",
+        "config": if config.is_empty() { Value::Null } else { Value::Object(config) },
+        "baseInstructions": null,
+        "developerInstructions": null,
+        "compactPrompt": null,
+        "includeApplyPatchTool": null,
+        "experimentalRawEvents": false
+    })
+}
+
 pub fn render_event(event: &Value) -> Option<String> {
     let event_type = event
         .get("type")
@@ -414,6 +444,23 @@ mod tests {
         assert_eq!(
             render_event(&json!({ "type": "agent_message", "message": "hello" })),
             Some("Assistant: hello".to_string())
+        );
+    }
+
+    #[test]
+    fn thread_start_params_include_resume_file() {
+        let params = build_thread_start_params(
+            Path::new("C:\\projects\\mgame"),
+            Some(Path::new(
+                "C:\\Users\\admin\\.codex\\sessions\\session.jsonl",
+            )),
+        );
+        assert_eq!(
+            params
+                .get("config")
+                .and_then(|config| config.get("experimental_resume"))
+                .and_then(Value::as_str),
+            Some("C:\\Users\\admin\\.codex\\sessions\\session.jsonl")
         );
     }
 }

@@ -31,6 +31,7 @@ type Task = {
   status: TaskStatus;
   detail?: string | null;
   assignee?: string | null;
+  workerId?: string | null;
   sessionId?: string | null;
   workDir?: string | null;
   gitBranch?: string | null;
@@ -653,6 +654,10 @@ function workerStatusLabel(status: WorkerStatus) {
 }
 
 function workerNameForTask(task: Task, workers: Worker[]) {
+  if (task.workerId) {
+    const byId = workers.find((worker) => worker.id === task.workerId);
+    return byId?.name ?? `Worker ${task.workerId.slice(-8)}`;
+  }
   const bySession = workers.find((worker) => worker.sessionId && worker.sessionId === task.sessionId);
   if (bySession) return bySession.name;
   const byTask = workers.find((worker) => worker.assignedTaskIds.includes(task.id));

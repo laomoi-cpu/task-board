@@ -2,16 +2,24 @@ use crate::{
     codex::CodexAppServer,
     sessions,
     task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore},
+    worker_store::{PersistedWorker, WorkerStore},
 };
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, path::PathBuf, process::Command, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct WorkerManager {
     workers: Arc<RwLock<HashMap<String, Arc<Worker>>>>,
+    store: Arc<WorkerStore>,
+    tasks: Arc<TaskStore>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,10 +92,14 @@ pub struct Worker {
 }
 
 impl WorkerManager {
-    pub fn new() -> Self {
-        Self {
+    pub async fn open(store_path: PathBuf, tasks: Arc<TaskStore>) -> Result<Self> {
+        let manager = Self {
             workers: Arc::new(RwLock::new(HashMap::new())),
-        }
+            store: Arc::new(WorkerStore::open(store_path)?),
+            tasks,
+        };
+        manager.restore().await?;
+        Ok(manager)
     }
 
     pub async fn list(&self) -> Vec<WorkerSnapshot> {
@@ -121,6 +133,16 @@ impl WorkerManager {
             codex,
         });
         let snapshot = worker.snapshot();
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+        })?;
+        if let Some(session_id) = snapshot.session_id.as_deref() {
+            self.attach_existing_tasks_by_session(&id, session_id)?;
+        }
+        *worker.assigned_task_ids.write().await = self.tasks.active_task_ids_for_worker(&id)?;
         self.workers.write().await.insert(id, worker);
         Ok(snapshot)
     }
@@ -129,9 +151,10 @@ impl WorkerManager {
         let worker = self.workers.write().await.remove(id);
         if let Some(worker) = worker {
             worker.codex.stop();
+            self.store.delete(id)?;
             Ok(true)
         } else {
-            Ok(false)
+            self.store.delete(id)
         }
     }
 
@@ -178,7 +201,6 @@ impl WorkerManager {
         &self,
         worker_id: &str,
         input: AssignTaskRequest,
-        tasks: &TaskStore,
     ) -> Result<AssignTaskResult> {
         let worker = self
             .workers
@@ -198,19 +220,21 @@ impl WorkerManager {
             ));
         }
 
-        let task = tasks.create(TaskCreate {
+        let task = self.tasks.create(TaskCreate {
             brief: input.brief.clone(),
             status: Some(TaskStatus::InProgress),
             detail: input.detail.clone(),
             assignee: Some("codex".to_string()),
+            worker_id: Some(worker_id.to_string()),
             session_id: worker.codex.session_id(),
             work_dir: Some(worker.codex.cwd()),
             git_branch: None,
         })?;
-        let _ = tasks.update(
+        let _ = self.tasks.update(
             task.id,
             TaskPatch {
                 session_id: Some(worker.codex.session_id()),
+                worker_id: Some(Some(worker_id.to_string())),
                 ..TaskPatch::default()
             },
         )?;
@@ -222,6 +246,64 @@ impl WorkerManager {
             worker_id: worker_id.to_string(),
             sent: true,
         })
+    }
+
+    async fn restore(&self) -> Result<()> {
+        let persisted_workers = self.store.list()?;
+        for persisted in persisted_workers {
+            let work_dir = PathBuf::from(&persisted.work_dir);
+            if !work_dir.is_dir() {
+                eprintln!(
+                    "skipping persisted worker {}: workDir does not exist: {}",
+                    persisted.id,
+                    work_dir.display()
+                );
+                continue;
+            }
+            match CodexAppServer::start(work_dir, persisted.session_id.clone()).await {
+                Ok(codex) => {
+                    let worker = Arc::new(Worker {
+                        id: persisted.id.clone(),
+                        name: persisted.name.clone(),
+                        assigned_task_ids: RwLock::new(
+                            self.tasks.active_task_ids_for_worker(&persisted.id)?,
+                        ),
+                        codex,
+                    });
+                    let snapshot = worker.snapshot();
+                    self.store.upsert(&PersistedWorker {
+                        id: snapshot.id.clone(),
+                        name: snapshot.name.clone(),
+                        work_dir: snapshot.work_dir.clone(),
+                        session_id: snapshot.session_id.clone(),
+                    })?;
+                    if let Some(session_id) = snapshot.session_id.as_deref() {
+                        self.attach_existing_tasks_by_session(&persisted.id, session_id)?;
+                    }
+                    *worker.assigned_task_ids.write().await =
+                        self.tasks.active_task_ids_for_worker(&persisted.id)?;
+                    self.workers.write().await.insert(persisted.id, worker);
+                }
+                Err(err) => {
+                    eprintln!("failed to restore worker {}: {err}", persisted.id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn worker_for_session(&self, session_id: &str) -> Result<Option<String>> {
+        self.store.worker_for_session(session_id)
+    }
+
+    fn attach_existing_tasks_by_session(&self, worker_id: &str, session_id: &str) -> Result<()> {
+        if let Some(owner) = self.store.worker_for_session(session_id)? {
+            if owner != worker_id {
+                return Ok(());
+            }
+        }
+        self.tasks.attach_worker_by_session(session_id, worker_id)?;
+        Ok(())
     }
 }
 
