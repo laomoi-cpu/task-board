@@ -230,7 +230,12 @@ button:disabled {
 }
 
 .task-card.compact {
-  padding: 10px 11px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 10px;
 }
 
 .task-card-top,
@@ -253,9 +258,17 @@ button:disabled {
 }
 
 .task-card.compact h4 {
-  margin-top: 8px;
+  min-width: 0;
+  margin: 0;
   font-size: 14px;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.task-card.compact .task-card-top {
+  display: block;
 }
 
 .task-card p {

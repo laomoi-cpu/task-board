@@ -306,7 +306,7 @@ function TaskLane({
           >
             <div className="task-card-top">
               <span className="task-id">TASK-{task.id}</span>
-              <StatusBadge status={task.status} />
+              {!compact ? <StatusBadge status={task.status} /> : null}
             </div>
             <h4>{compact ? taskTitlePreview(task.brief) : task.brief}</h4>
             {!compact && task.detail ? <p>{task.detail}</p> : null}
@@ -866,8 +866,8 @@ function workerIdForTask(task: Task, workers: Worker[]) {
 
 function taskTitlePreview(value: string) {
   const text = value.trim();
-  if (text.length <= 10) return text;
-  return `${text.slice(0, 9)}…`;
+  if (text.length <= 20) return text;
+  return `${text.slice(0, 19)}…`;
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
