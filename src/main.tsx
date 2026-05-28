@@ -88,6 +88,7 @@ type WorktreeName = "mgame3" | "mgame4" | "mgame5" | "mgame6";
 type LaunchWorktreeResult = {
   target: string;
   workDir: string;
+  createdWorktree: boolean;
   started: boolean;
 };
 
@@ -151,10 +152,10 @@ function App() {
   );
 
   const launchWorktree = React.useCallback(
-    async (target: WorktreeName) => {
+    async (target: WorktreeName, createWorktree: boolean) => {
       setLaunchingTarget(target);
       try {
-        await invoke<LaunchWorktreeResult>("launch_worktree_ecodex", { target });
+        await invoke<LaunchWorktreeResult>("launch_worktree_ecodex", { target, createWorktree });
         setWorktreeDialogOpen(false);
         await load(false);
       } catch (error) {
@@ -276,7 +277,7 @@ function App() {
       {worktreeDialogOpen ? (
         <WorktreeDialog
           launchingTarget={launchingTarget}
-          onLaunch={(target) => void launchWorktree(target)}
+          onLaunch={(target, createWorktree) => void launchWorktree(target, createWorktree)}
           onClose={() => {
             if (!launchingTarget) setWorktreeDialogOpen(false);
           }}
@@ -292,27 +293,38 @@ function WorktreeDialog({
   onClose,
 }: {
   launchingTarget: WorktreeName | null;
-  onLaunch: (target: WorktreeName) => void;
+  onLaunch: (target: WorktreeName, createWorktree: boolean) => void;
   onClose: () => void;
 }) {
+  const [createWorktree, setCreateWorktree] = React.useState(false);
+
   return (
     <div className="modal-backdrop">
       <section className="modal worktree-modal">
         <header className="modal-header">
           <div>
             <h2>选择工作目录</h2>
-            <p>会先执行 git_tools/add.py 创建 worktree，然后在该目录启动 ecodex --yolo</p>
+            <p>{createWorktree ? "会先执行 git_tools/add.py，然后在该目录启动 ecodex --yolo" : "直接在已存在的工作目录启动 ecodex --yolo"}</p>
           </div>
           <button className="close-button" onClick={onClose} disabled={Boolean(launchingTarget)}>
             关闭
           </button>
         </header>
+        <label className="worktree-toggle">
+          <input
+            type="checkbox"
+            checked={createWorktree}
+            disabled={Boolean(launchingTarget)}
+            onChange={(event) => setCreateWorktree(event.target.checked)}
+          />
+          <span>新建 worktree</span>
+        </label>
         <div className="worktree-options">
           {WORKTREE_OPTIONS.map((target) => (
             <button
               key={target}
               type="button"
-              onClick={() => onLaunch(target)}
+              onClick={() => onLaunch(target, createWorktree)}
               disabled={Boolean(launchingTarget)}
               className={launchingTarget === target ? "launching" : ""}
             >

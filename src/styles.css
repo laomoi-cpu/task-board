@@ -548,6 +548,28 @@ button {
   margin: 12px 16px 0;
 }
 
+.worktree-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin: 14px 16px 0;
+  color: #253246;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.worktree-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #0f9f7a;
+}
+
+.worktree-toggle:has(input:disabled) {
+  opacity: 0.65;
+}
+
 .worktree-options {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

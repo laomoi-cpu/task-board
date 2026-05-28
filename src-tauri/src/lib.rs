@@ -135,6 +135,7 @@ struct DeleteTaskResult {
 struct LaunchWorktreeResult {
     target: String,
     work_dir: String,
+    created_worktree: bool,
     started: bool,
 }
 
@@ -294,19 +295,14 @@ fn delete_task(task_id: i64) -> Result<DeleteTaskResult, String> {
 }
 
 #[tauri::command]
-fn launch_worktree_ecodex(target: String) -> Result<LaunchWorktreeResult, String> {
+fn launch_worktree_ecodex(
+    target: String,
+    create_worktree: bool,
+) -> Result<LaunchWorktreeResult, String> {
     if !ALLOWED_WORKTREES.contains(&target.as_str()) {
         return Err(format!(
             "invalid worktree target {target}; allowed: {}",
             ALLOWED_WORKTREES.join(", ")
-        ));
-    }
-
-    let add_script = workspace_path(GIT_TOOLS_ADD_PATH);
-    if !add_script.exists() {
-        return Err(format!(
-            "git_tools add.py does not exist: {}",
-            add_script.display()
         ));
     }
 
@@ -319,20 +315,35 @@ fn launch_worktree_ecodex(target: String) -> Result<LaunchWorktreeResult, String
     }
 
     let work_dir = projects_root().join(&target);
-    let output = Command::new("python")
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONUTF8", "1")
-        .arg(&add_script)
-        .arg(&target)
-        .arg("-y")
-        .output()
-        .map_err(|err| format!("failed to run git_tools add.py: {err}"))?;
+    if create_worktree {
+        let add_script = workspace_path(GIT_TOOLS_ADD_PATH);
+        if !add_script.exists() {
+            return Err(format!(
+                "git_tools add.py does not exist: {}",
+                add_script.display()
+            ));
+        }
 
-    if !output.status.success() {
+        let output = Command::new("python")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
+            .arg(&add_script)
+            .arg(&target)
+            .arg("-y")
+            .output()
+            .map_err(|err| format!("failed to run git_tools add.py: {err}"))?;
+
+        if !output.status.success() {
+            return Err(format!(
+                "git_tools add.py exited with {}: {}",
+                output.status,
+                command_output_summary(&output.stdout, &output.stderr)
+            ));
+        }
+    } else if !work_dir.is_dir() {
         return Err(format!(
-            "git_tools add.py exited with {}: {}",
-            output.status,
-            command_output_summary(&output.stdout, &output.stderr)
+            "work directory does not exist: {}",
+            work_dir.display()
         ));
     }
 
@@ -349,6 +360,7 @@ fn launch_worktree_ecodex(target: String) -> Result<LaunchWorktreeResult, String
     Ok(LaunchWorktreeResult {
         target,
         work_dir: work_dir.display().to_string(),
+        created_worktree: create_worktree,
         started: true,
     })
 }
