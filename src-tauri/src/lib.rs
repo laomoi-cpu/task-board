@@ -9,10 +9,12 @@ use std::process::Command;
 use std::time::Duration;
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
+const GIT_TOOLS_ADD_PATH: &str = "../git_tools/add.py";
 const ECODEX_HOST: &str = "127.0.0.1";
 const ECODEX_PORT: u16 = 8791;
 const ECODEX_PATH: &str = "../ecodex/target/debug/ecodex.exe";
 const COMPLETED_STATUS: &str = "已完成";
+const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
@@ -130,6 +132,14 @@ struct DeleteTaskResult {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct LaunchWorktreeResult {
+    target: String,
+    work_dir: String,
+    started: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ResumeResult {
     pane_id: String,
     codex_session_id: String,
@@ -219,17 +229,17 @@ fn resume_codex_session(session_id: String) -> Result<ResumeResult, String> {
     }
     let ecodex = workspace_path(ECODEX_PATH);
     if !ecodex.exists() {
-        return Err(format!("ecodex executable does not exist: {}", ecodex.display()));
+        return Err(format!(
+            "ecodex executable does not exist: {}",
+            ecodex.display()
+        ));
     }
     let mut command = Command::new("powershell");
-    command
-        .arg("-NoProfile")
-        .arg("-Command")
-        .arg(format!(
-            "Start-Process -FilePath '{}' -ArgumentList @('--','resume','{}','--yolo')",
-            powershell_single_quote(&ecodex.display().to_string()),
-            powershell_single_quote(&session_id)
-        ));
+    command.arg("-NoProfile").arg("-Command").arg(format!(
+        "Start-Process -FilePath '{}' -ArgumentList @('--','resume','{}','--yolo')",
+        powershell_single_quote(&ecodex.display().to_string()),
+        powershell_single_quote(&session_id)
+    ));
     command
         .spawn()
         .map_err(|err| format!("failed to start ecodex resume: {err}"))?;
@@ -272,11 +282,75 @@ fn delete_task(task_id: i64) -> Result<DeleteTaskResult, String> {
         return Err(format!(
             "tasktodo.py delete exited with {}: {}",
             output.status,
-            if stderr.is_empty() { "no stderr" } else { &stderr }
+            if stderr.is_empty() {
+                "no stderr"
+            } else {
+                &stderr
+            }
         ));
     }
 
     Ok(DeleteTaskResult { deleted: true })
+}
+
+#[tauri::command]
+fn launch_worktree_ecodex(target: String) -> Result<LaunchWorktreeResult, String> {
+    if !ALLOWED_WORKTREES.contains(&target.as_str()) {
+        return Err(format!(
+            "invalid worktree target {target}; allowed: {}",
+            ALLOWED_WORKTREES.join(", ")
+        ));
+    }
+
+    let add_script = workspace_path(GIT_TOOLS_ADD_PATH);
+    if !add_script.exists() {
+        return Err(format!(
+            "git_tools add.py does not exist: {}",
+            add_script.display()
+        ));
+    }
+
+    let ecodex = workspace_path(ECODEX_PATH);
+    if !ecodex.exists() {
+        return Err(format!(
+            "ecodex executable does not exist: {}",
+            ecodex.display()
+        ));
+    }
+
+    let work_dir = projects_root().join(&target);
+    let output = Command::new("python")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .arg(&add_script)
+        .arg(&target)
+        .arg("-y")
+        .output()
+        .map_err(|err| format!("failed to run git_tools add.py: {err}"))?;
+
+    if !output.status.success() {
+        return Err(format!(
+            "git_tools add.py exited with {}: {}",
+            output.status,
+            command_output_summary(&output.stdout, &output.stderr)
+        ));
+    }
+
+    let mut command = Command::new("powershell");
+    command.arg("-NoProfile").arg("-Command").arg(format!(
+        "Start-Process -FilePath '{}' -ArgumentList @('--yolo') -WorkingDirectory '{}'",
+        powershell_single_quote(&ecodex.display().to_string()),
+        powershell_single_quote(&work_dir.display().to_string())
+    ));
+    command
+        .spawn()
+        .map_err(|err| format!("failed to start ecodex: {err}"))?;
+
+    Ok(LaunchWorktreeResult {
+        target,
+        work_dir: work_dir.display().to_string(),
+        started: true,
+    })
 }
 
 fn load_tasks() -> Result<Vec<TaskTodoItem>, String> {
@@ -296,7 +370,11 @@ fn load_tasks() -> Result<Vec<TaskTodoItem>, String> {
         return Err(format!(
             "tasktodo.py exited with {}: {}",
             output.status,
-            if stderr.is_empty() { "no stderr" } else { &stderr }
+            if stderr.is_empty() {
+                "no stderr"
+            } else {
+                &stderr
+            }
         ));
     }
 
@@ -322,8 +400,8 @@ fn decode_tasktodo_stdout(bytes: &[u8]) -> String {
 
 fn load_agents() -> Result<Vec<AgentPane>, String> {
     let request = json!({ "type": "list" });
-    let sessions: Vec<EcodexSession> =
-        ecodex_request(&request).map_err(|err| format!("failed to query ecodex sessions: {err}"))?;
+    let sessions: Vec<EcodexSession> = ecodex_request(&request)
+        .map_err(|err| format!("failed to query ecodex sessions: {err}"))?;
 
     let mut agents = Vec::with_capacity(sessions.len());
     for session in sessions {
@@ -488,9 +566,11 @@ fn classify_ecodex_agent(session: &EcodexSession, text: Option<&str>) -> (AgentS
     if ["working", "thinking", "running", "executing", "tool"]
         .iter()
         .any(|marker| lower.contains(marker))
-        || ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒"]
-            .iter()
-            .any(|frame| haystack.contains(frame))
+        || [
+            "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏", "◐", "◓", "◑", "◒",
+        ]
+        .iter()
+        .any(|frame| haystack.contains(frame))
     {
         return (AgentStatus::Working, "ecodex terminal text".to_string());
     }
@@ -517,7 +597,10 @@ fn codex_sessions_root() -> PathBuf {
 
 fn find_codex_session_file(root: &Path, session_id: &str) -> Result<PathBuf, String> {
     if !root.exists() {
-        return Err(format!("Codex sessions root does not exist: {}", root.display()));
+        return Err(format!(
+            "Codex sessions root does not exist: {}",
+            root.display()
+        ));
     }
     let mut matches = Vec::new();
     collect_session_matches(root, &session_id.to_lowercase(), &mut matches)?;
@@ -548,8 +631,14 @@ fn find_codex_session_file(root: &Path, session_id: &str) -> Result<PathBuf, Str
     Ok(matches[0].clone())
 }
 
-fn collect_session_matches(root: &Path, session_id: &str, matches: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in fs::read_dir(root).map_err(|err| format!("failed to read {}: {err}", root.display()))? {
+fn collect_session_matches(
+    root: &Path,
+    session_id: &str,
+    matches: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    for entry in
+        fs::read_dir(root).map_err(|err| format!("failed to read {}: {err}", root.display()))?
+    {
         let entry = entry.map_err(|err| format!("failed to read directory entry: {err}"))?;
         let path = entry.path();
         if path.is_dir() {
@@ -572,8 +661,12 @@ fn collect_session_matches(root: &Path, session_id: &str, matches: &mut Vec<Path
 }
 
 fn read_codex_messages(path: &Path) -> Result<Vec<CodexMessage>, String> {
-    let file = fs::File::open(path)
-        .map_err(|err| format!("failed to open Codex session file {}: {err}", path.display()))?;
+    let file = fs::File::open(path).map_err(|err| {
+        format!(
+            "failed to open Codex session file {}: {err}",
+            path.display()
+        )
+    })?;
     let reader = BufReader::new(file);
     let mut messages = Vec::new();
     let mut last_key: Option<(String, String)> = None;
@@ -762,6 +855,27 @@ fn workspace_path(relative: &str) -> PathBuf {
     manifest_dir.join("..").join(relative)
 }
 
+fn projects_root() -> PathBuf {
+    PathBuf::from(r"C:\projects")
+}
+
+fn command_output_summary(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut parts = Vec::new();
+    let out = decode_tasktodo_stdout(stdout).trim().to_string();
+    let err = decode_tasktodo_stdout(stderr).trim().to_string();
+    if !out.is_empty() {
+        parts.push(format!("stdout: {out}"));
+    }
+    if !err.is_empty() {
+        parts.push(format!("stderr: {err}"));
+    }
+    if parts.is_empty() {
+        "no output".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
 fn now_rfc3339ish() -> String {
     let output = Command::new("powershell")
         .arg("-NoProfile")
@@ -769,7 +883,9 @@ fn now_rfc3339ish() -> String {
         .arg("(Get-Date).ToString('o')")
         .output();
     match output {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
         _ => "unknown".to_string(),
     }
 }
@@ -783,7 +899,8 @@ pub fn run() {
             send_pane_text,
             get_codex_session_history,
             resume_codex_session,
-            delete_task
+            delete_task,
+            launch_worktree_ecodex
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -810,7 +927,10 @@ mod tests {
         }"#;
 
         let task: TaskTodoItem = serde_json::from_str(raw).expect("tasktodo JSON should parse");
-        assert_eq!(task.session_id.as_deref(), Some("019e5f1f-ddd7-7481-b6f8-ffe56e338cfa"));
+        assert_eq!(
+            task.session_id.as_deref(),
+            Some("019e5f1f-ddd7-7481-b6f8-ffe56e338cfa")
+        );
         assert_eq!(task.work_dir.as_deref(), Some("C:/projects/mgame"));
 
         let serialized = serde_json::to_value(task).expect("task should serialize");
@@ -822,7 +942,8 @@ mod tests {
     fn decodes_tasktodo_gbk_stdout() {
         let (bytes, _, _) = encoding_rs::GBK.encode(r#"[{"id":29,"brief":"待合并任务","status":"待合并","detail_link":null,"assignee":"codex","session_id":null,"work_dir":"C:/projects/mgame3","git_branch":null,"start_time":null,"end_time":null,"updated_at":"2026-05-28T03:00:18+00:00"}]"#);
         let decoded = decode_tasktodo_stdout(&bytes);
-        let tasks: Vec<TaskTodoItem> = serde_json::from_str(&decoded).expect("gbk tasktodo JSON should parse");
+        let tasks: Vec<TaskTodoItem> =
+            serde_json::from_str(&decoded).expect("gbk tasktodo JSON should parse");
         assert_eq!(tasks[0].status, "待合并");
     }
 }

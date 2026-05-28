@@ -10,6 +10,7 @@ import {
   GitBranch,
   Monitor,
   Play,
+  Plus,
   RefreshCw,
   Send,
   Terminal,
@@ -82,7 +83,16 @@ type CodexHistory = {
   messages: CodexMessage[];
 };
 
+type WorktreeName = "mgame3" | "mgame4" | "mgame5" | "mgame6";
+
+type LaunchWorktreeResult = {
+  target: string;
+  workDir: string;
+  started: boolean;
+};
+
 const REFRESH_MS = 5000;
+const WORKTREE_OPTIONS: WorktreeName[] = ["mgame3", "mgame4", "mgame5", "mgame6"];
 const IN_PROGRESS = "进行中";
 const REVIEW_STATUSES = new Set(["待审核", "待合并", "计划待确认", "待确认", "待 review", "待Review"]);
 
@@ -94,6 +104,8 @@ function App() {
   const [terminalTask, setTerminalTask] = React.useState<DashboardTask | null>(null);
   const [historyTask, setHistoryTask] = React.useState<DashboardTask | null>(null);
   const [deletingTaskId, setDeletingTaskId] = React.useState<number | null>(null);
+  const [worktreeDialogOpen, setWorktreeDialogOpen] = React.useState(false);
+  const [launchingTarget, setLaunchingTarget] = React.useState<WorktreeName | null>(null);
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -138,6 +150,22 @@ function App() {
     [load],
   );
 
+  const launchWorktree = React.useCallback(
+    async (target: WorktreeName) => {
+      setLaunchingTarget(target);
+      try {
+        await invoke<LaunchWorktreeResult>("launch_worktree_ecodex", { target });
+        setWorktreeDialogOpen(false);
+        await load(false);
+      } catch (error) {
+        setFatalError(String(error));
+      } finally {
+        setLaunchingTarget(null);
+      }
+    },
+    [load],
+  );
+
   return (
     <main className="app-shell">
       <header className="topbar">
@@ -148,6 +176,9 @@ function App() {
         <div className="top-actions">
           <Metric label="非完成" value={String(tasks.length)} />
           <Metric label="进行中" value={String(activeTasks.length)} tone="active" />
+          <button className="icon-button" onClick={() => setWorktreeDialogOpen(true)} title="新建 worktree 并启动 ecodex">
+            <Plus size={18} />
+          </button>
           <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
             <RefreshCw size={18} className={refreshing ? "spin" : ""} />
           </button>
@@ -242,7 +273,57 @@ function App() {
 
       {terminalTask ? <TerminalDialog task={terminalTask} onClose={() => setTerminalTask(null)} /> : null}
       {historyTask ? <HistoryDialog task={historyTask} onClose={() => setHistoryTask(null)} /> : null}
+      {worktreeDialogOpen ? (
+        <WorktreeDialog
+          launchingTarget={launchingTarget}
+          onLaunch={(target) => void launchWorktree(target)}
+          onClose={() => {
+            if (!launchingTarget) setWorktreeDialogOpen(false);
+          }}
+        />
+      ) : null}
     </main>
+  );
+}
+
+function WorktreeDialog({
+  launchingTarget,
+  onLaunch,
+  onClose,
+}: {
+  launchingTarget: WorktreeName | null;
+  onLaunch: (target: WorktreeName) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="modal-backdrop">
+      <section className="modal worktree-modal">
+        <header className="modal-header">
+          <div>
+            <h2>选择工作目录</h2>
+            <p>会先执行 git_tools/add.py 创建 worktree，然后在该目录启动 ecodex --yolo</p>
+          </div>
+          <button className="close-button" onClick={onClose} disabled={Boolean(launchingTarget)}>
+            关闭
+          </button>
+        </header>
+        <div className="worktree-options">
+          {WORKTREE_OPTIONS.map((target) => (
+            <button
+              key={target}
+              type="button"
+              onClick={() => onLaunch(target)}
+              disabled={Boolean(launchingTarget)}
+              className={launchingTarget === target ? "launching" : ""}
+            >
+              <Terminal size={18} />
+              <span>{target}</span>
+              <small>{launchingTarget === target ? "启动中" : `C:\\projects\\${target}`}</small>
+            </button>
+          ))}
+        </div>
+      </section>
+    </div>
   );
 }
 
