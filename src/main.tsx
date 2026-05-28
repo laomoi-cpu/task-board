@@ -58,20 +58,38 @@ type CodexSession = {
 };
 
 const importMeta = import.meta as unknown as { env?: { VITE_TASK_BOARD_API?: string } };
-const API_BASE = importMeta.env?.VITE_TASK_BOARD_API ?? "http://127.0.0.1:8788/api";
-const REFRESH_MS = 3000;
+const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
+  ? [importMeta.env.VITE_TASK_BOARD_API]
+  : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
+let activeApiBase = API_BASES[0];
+const REFRESH_MS = 30000;
 const DEFAULT_WORK_DIR = "C:\\projects\\mgame";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const envelope = (await response.json()) as ApiEnvelope<T>;
-  if (!response.ok || !envelope.ok) {
-    throw new Error(envelope.error || `HTTP ${response.status}`);
+  const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
+  let lastError: unknown = null;
+  for (const base of candidates) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 1800);
+    try {
+      const response = await fetch(`${base}${path}`, {
+        headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+        signal: controller.signal,
+        ...init,
+      });
+      const envelope = (await response.json()) as ApiEnvelope<T>;
+      if (!response.ok || !envelope.ok) {
+        throw new Error(envelope.error || `HTTP ${response.status}`);
+      }
+      activeApiBase = base;
+      return envelope.data;
+    } catch (err) {
+      lastError = err;
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
-  return envelope.data;
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 function App() {
@@ -80,6 +98,7 @@ function App() {
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [apiBase, setApiBase] = React.useState(activeApiBase);
   const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
   const [activeWorker, setActiveWorker] = React.useState<Worker | null>(null);
@@ -91,6 +110,7 @@ function App() {
       const [nextTasks, nextWorkers] = await Promise.all([api<Task[]>("/tasks"), api<Worker[]>("/workers")]);
       setTasks(nextTasks);
       setWorkers(nextWorkers);
+      setApiBase(activeApiBase);
       setError("");
     } catch (err) {
       setError(String(err));
@@ -115,7 +135,7 @@ function App() {
       <header className="topbar">
         <div>
           <h1>Task Board</h1>
-          <p>{API_BASE}</p>
+          <p>{apiBase}</p>
         </div>
         <div className="top-actions">
           <Metric label="任务" value={String(tasks.length)} />

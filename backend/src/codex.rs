@@ -95,7 +95,7 @@ impl CodexAppServer {
         events
             .iter()
             .skip(skip)
-            .map(render_event)
+            .filter_map(render_event)
             .collect::<Vec<_>>()
     }
 
@@ -326,37 +326,91 @@ fn codex_command(args: Vec<String>) -> Command {
     command
 }
 
-pub fn render_event(event: &Value) -> String {
+pub fn render_event(event: &Value) -> Option<String> {
     let event_type = event
         .get("type")
         .or_else(|| event.get("method"))
         .and_then(Value::as_str)
         .unwrap_or("event");
     let label = match event_type {
-        "backend_ready" | "backend_exit" => "System",
-        "stderr" => "Stderr",
-        "thread/started" | "thread_started" => "Session",
-        "task_started" | "task_complete" | "turn_aborted" => "Status",
-        "agent_reasoning" | "agent_reasoning_delta" => "Reasoning",
-        "agent_message" | "agent_message_delta" => "Assistant",
-        "user_message" => "User",
-        "exec_command_begin" | "exec_command_started" | "exec_command" => "Command",
-        "exec_command_output" | "exec_command_output_delta" => "Command output",
-        "exec_command_end" | "exec_command_completed" => "Command",
-        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => "Approval",
-        _ => "Event",
+        "backend_ready" | "backend_exit" | "stderr" => Some("System"),
+        "thread/started" | "thread_started" => Some("Session"),
+        "task_started" | "task_complete" | "turn_aborted" => Some("Status"),
+        "agent_reasoning" => Some("Reasoning"),
+        "agent_message" => Some("Assistant"),
+        "user_message" => Some("User"),
+        "exec_command_begin" | "exec_command_started" | "exec_command" => Some("Command"),
+        "exec_command_output" | "exec_command_output_delta" => Some("Command output"),
+        "exec_command_end" | "exec_command_completed" => Some("Command"),
+        "exec_approval_request"
+        | "apply_patch_approval_request"
+        | "item/commandExecution/requestApproval"
+        | "item/fileChange/requestApproval" => Some("Approval"),
+        "agent_message_delta" | "agent_reasoning_delta" | "agent_reasoning_section_break" => None,
+        "token_count" | "turn_diff" | "patch_apply_begin" | "patch_apply_end" => None,
+        _ => None,
     };
-    let text = event
-        .get("text")
-        .or_else(|| event.get("message"))
-        .or_else(|| event.get("content"))
-        .or_else(|| event.get("delta"))
-        .or_else(|| event.get("summary"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if text.is_empty() {
-        label.to_string()
-    } else {
-        format!("{label}: {text}")
+
+    let text = event_text(event);
+    match (label, text.as_deref()) {
+        (Some("Session"), None) => Some("Session: started".to_string()),
+        (Some("Status"), None) => Some(format!("Status: {}", status_text(event_type))),
+        (Some(label), Some(text)) => Some(format!("{label}: {text}")),
+        (Some(label), None) => Some(label.to_string()),
+        (None, Some(text)) => Some(text.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn event_text(event: &Value) -> Option<String> {
+    [
+        "text", "message", "content", "delta", "summary", "command", "output", "error",
+    ]
+    .iter()
+    .find_map(|field| event.get(*field).and_then(Value::as_str))
+    .map(str::trim)
+    .filter(|text| !text.is_empty())
+    .map(ToString::to_string)
+    .or_else(|| {
+        event
+            .get("message")
+            .and_then(|value| value.get("content"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(ToString::to_string)
+    })
+}
+
+fn status_text(event_type: &str) -> &'static str {
+    match event_type {
+        "task_started" => "started",
+        "task_complete" => "completed",
+        "turn_aborted" => "aborted",
+        _ => "updated",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hides_internal_events_without_text() {
+        assert_eq!(render_event(&json!({ "type": "token_count" })), None);
+        assert_eq!(render_event(&json!({ "method": "window/logMessage" })), None);
+    }
+
+    #[test]
+    fn renders_user_and_assistant_messages() {
+        assert_eq!(
+            render_event(&json!({ "type": "user_message", "text": "hi" })),
+            Some("User: hi".to_string())
+        );
+        assert_eq!(
+            render_event(&json!({ "type": "agent_message", "message": "hello" })),
+            Some("Assistant: hello".to_string())
+        );
     }
 }

@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{
@@ -11,6 +11,7 @@ use std::sync::{
     mpsc, Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::Manager;
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
 const GIT_TOOLS_ADD_PATH: &str = "../git_tools/add.py";
@@ -20,6 +21,7 @@ const ECODEX_PATH: &str = "../ecodex/target/debug/ecodex.exe";
 const COMPLETED_STATUS: &str = "已完成";
 const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
 const CODEX_APP_SERVER_LAB_CWD: &str = r"C:\projects\mgame";
+const TASK_BOARD_BACKEND_ADDRS: &[&str] = &["127.0.0.1:8788", "127.0.0.1:8789"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
@@ -1944,10 +1946,113 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
+struct BackendProcess {
+    child: Mutex<Option<Child>>,
+}
+
+impl Drop for BackendProcess {
+    fn drop(&mut self) {
+        if let Ok(mut child) = self.child.lock() {
+            if let Some(mut child) = child.take() {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+fn backend_is_ready(addr: &str) -> bool {
+    let Ok(addr) = addr.parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response).is_ok()
+        && response.starts_with("HTTP/1.1 200")
+}
+
+fn start_task_board_backend() -> Option<BackendProcess> {
+    if TASK_BOARD_BACKEND_ADDRS
+        .iter()
+        .any(|addr| backend_is_ready(addr))
+    {
+        return None;
+    }
+    let addr = TASK_BOARD_BACKEND_ADDRS
+        .iter()
+        .find(|addr| {
+            addr.parse::<SocketAddr>()
+                .ok()
+                .and_then(|socket| TcpStream::connect_timeout(&socket, Duration::from_millis(100)).err())
+                .is_some()
+        })
+        .copied()
+        .unwrap_or(TASK_BOARD_BACKEND_ADDRS[0]);
+
+    let tauri_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let Some(repo_dir) = tauri_dir.parent() else {
+        eprintln!("failed to resolve task_board repo dir");
+        return None;
+    };
+    let backend_dir = repo_dir.join("backend");
+    let backend_exe = backend_dir
+        .join("target")
+        .join("debug")
+        .join("task-board-backend.exe");
+    let mut command = if backend_exe.exists() {
+        Command::new(backend_exe)
+    } else {
+        let mut command = Command::new("cargo");
+        command
+            .arg("run")
+            .arg("--manifest-path")
+            .arg(backend_dir.join("Cargo.toml"));
+        command
+    };
+    command
+        .current_dir(&backend_dir)
+        .env("TASK_BOARD_ADDR", addr)
+        .env("TASK_BOARD_DATA_DIR", backend_dir.join("data"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+
+    match command.spawn() {
+        Ok(child) => Some(BackendProcess {
+            child: Mutex::new(Some(child)),
+        }),
+        Err(err) => {
+            eprintln!("failed to start task-board-backend: {err}");
+            None
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
+        .setup(|app| {
+            if let Some(backend) = start_task_board_backend() {
+                app.manage(backend);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             load_dashboard,
             get_pane_snapshot,

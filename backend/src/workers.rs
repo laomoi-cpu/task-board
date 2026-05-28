@@ -164,6 +164,11 @@ impl WorkerManager {
                 "clearContext is reserved for a future new-thread implementation"
             ));
         }
+        if input.create_worktree {
+            return Err(anyhow!(
+                "createWorktree is reserved for a future built-in worktree implementation"
+            ));
+        }
 
         let task = tasks.create(TaskCreate {
             brief: input.brief.clone(),
@@ -227,10 +232,10 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
 {detail}
 
 要求:
-1. 先使用 $tasktodo 注册或更新任务，并确认任务状态为 进行中。
+1. 这个任务已经由 Task Board backend 注册为 进行中，不要调用外部 tasktodo。
 2. 如果需要计划，请先输出计划并等待确认。
 3. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
-4. 完成开发和自测后，把任务状态更新为 待合并。
+4. 完成开发和自测后，在回复里明确说明“任务可进入待合并”，由 Task Board 更新状态。
 5. 所有改动保持在当前工作目录内。
 "#,
         detail = detail.unwrap_or("-")
