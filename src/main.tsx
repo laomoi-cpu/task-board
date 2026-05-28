@@ -1,0 +1,637 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  FileText,
+  GitBranch,
+  Monitor,
+  Play,
+  RefreshCw,
+  Send,
+  Terminal,
+} from "lucide-react";
+import "./styles.css";
+
+type AgentStatus = "working" | "approval" | "idle_or_done" | "unknown";
+
+type DashboardTask = {
+  id: number;
+  brief: string;
+  status: string;
+  detailLink?: string | null;
+  assignee?: string | null;
+  sessionId?: string | null;
+  workDir?: string | null;
+  gitBranch?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  updatedAt: string;
+  matchedPaneId?: string | null;
+  matchedWindowId?: number | null;
+  matchedTabId?: number | null;
+  matchedPaneTitle?: string | null;
+  matchedPaneCwd?: string | null;
+  agentStatus: AgentStatus;
+  agentStatusSource: string;
+  lastPaneText?: string | null;
+};
+
+type AgentPane = {
+  paneId: string;
+  windowId: number;
+  tabId: number;
+  title: string;
+  displayTitle?: string | null;
+  codexSessionId?: string | null;
+  cwd: string;
+  isActive: boolean;
+  isWorking: boolean;
+  isConfirm: boolean;
+  status: AgentStatus;
+  statusSource: string;
+};
+
+type Dashboard = {
+  tasks: DashboardTask[];
+  agents: AgentPane[];
+  loadedAt: string;
+  errors: string[];
+};
+
+type TerminalSnapshot = {
+  paneId: string;
+  text: string;
+  capturedAt: string;
+};
+
+type CodexMessage = {
+  timestamp: string;
+  role: string;
+  text: string;
+  line: number;
+};
+
+type CodexHistory = {
+  sessionFile: string;
+  messages: CodexMessage[];
+};
+
+const REFRESH_MS = 5000;
+const IN_PROGRESS = "进行中";
+const REVIEW_STATUSES = new Set(["待审核", "待合并", "计划待确认", "待确认", "待 review", "待Review"]);
+
+function App() {
+  const [dashboard, setDashboard] = React.useState<Dashboard | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [fatalError, setFatalError] = React.useState("");
+  const [terminalTask, setTerminalTask] = React.useState<DashboardTask | null>(null);
+  const [historyTask, setHistoryTask] = React.useState<DashboardTask | null>(null);
+
+  const load = React.useCallback(async (initial = false) => {
+    if (initial) setLoading(true);
+    else setRefreshing(true);
+    try {
+      const next = await invoke<Dashboard>("load_dashboard");
+      setDashboard(next);
+      setFatalError("");
+    } catch (error) {
+      setFatalError(String(error));
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load(true);
+    const timer = window.setInterval(() => void load(false), REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const tasks = dashboard?.tasks ?? [];
+  const activeTasks = tasks.filter((task) => task.status === IN_PROGRESS);
+  const reviewTasks = tasks.filter((task) => task.status !== IN_PROGRESS && REVIEW_STATUSES.has(task.status));
+  const otherTasks = tasks.filter((task) => task.status !== IN_PROGRESS && !REVIEW_STATUSES.has(task.status));
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <div>
+          <h1>任务看板</h1>
+          <p>{dashboard ? `最后刷新 ${formatDateTime(dashboard.loadedAt)}` : "等待数据"}</p>
+        </div>
+        <div className="top-actions">
+          <Metric label="非完成" value={String(tasks.length)} />
+          <Metric label="进行中" value={String(activeTasks.length)} tone="active" />
+          <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
+            <RefreshCw size={18} className={refreshing ? "spin" : ""} />
+          </button>
+        </div>
+      </header>
+
+      {loading ? <StateBand icon={<Clock size={18} />} text="正在加载任务和终端状态" /> : null}
+      {fatalError ? <StateBand icon={<AlertTriangle size={18} />} text={fatalError} tone="error" /> : null}
+      {dashboard?.errors.length ? (
+        <StateBand icon={<AlertTriangle size={18} />} text={dashboard.errors.join(" | ")} tone="warn" />
+      ) : null}
+
+      <section className="focus-section">
+        <div className="section-heading">
+          <h2>进行中</h2>
+          <span>{activeTasks.length ? "重点关注" : "暂无进行中任务"}</span>
+        </div>
+        <div className="focus-grid">
+          {activeTasks.length ? (
+            activeTasks.map((task) => (
+              <FocusTask
+                key={task.id}
+                task={task}
+                onOpenTerminal={setTerminalTask}
+                onOpenHistory={setHistoryTask}
+                onResume={async (target) => {
+                  await resumeSession(target);
+                  void load(false);
+                }}
+              />
+            ))
+          ) : (
+            <div className="empty-focus">
+              <CheckCircle2 size={24} />
+              <span>当前没有进行中的任务</span>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="lower-grid">
+        <div className="task-list-panel review-panel">
+          <div className="section-heading compact">
+            <h2>待审核/待合并</h2>
+            <span>{reviewTasks.length} 个</span>
+          </div>
+          <div className="task-list">
+            {reviewTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                onOpenTerminal={setTerminalTask}
+                onOpenHistory={setHistoryTask}
+                onResume={async (target) => {
+                  await resumeSession(target);
+                  void load(false);
+                }}
+              />
+            ))}
+            {!reviewTasks.length ? <div className="empty-row">没有待审核或待合并任务</div> : null}
+          </div>
+        </div>
+
+        <div className="task-list-panel">
+          <div className="section-heading compact">
+            <h2>其他非完成任务</h2>
+            <span>{otherTasks.length} 个</span>
+          </div>
+          <div className="task-list">
+            {otherTasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                onOpenTerminal={setTerminalTask}
+                onOpenHistory={setHistoryTask}
+                onResume={async (target) => {
+                  await resumeSession(target);
+                  void load(false);
+                }}
+              />
+            ))}
+            {!otherTasks.length ? <div className="empty-row">没有待展示任务</div> : null}
+          </div>
+        </div>
+
+        <div className="agent-panel">
+          <div className="section-heading compact">
+            <h2>活跃 WezTerm</h2>
+            <span>{dashboard?.agents.length ?? 0} panes</span>
+          </div>
+          <div className="agent-list">
+            {(dashboard?.agents ?? []).map((agent) => (
+              <div className="agent-row" key={agent.paneId}>
+                <StatusDot status={agent.status} />
+                <div className="agent-main">
+                  <strong>{agent.displayTitle || agent.title || `Pane ${agent.paneId}`}</strong>
+                  <span>{agent.codexSessionId || "未识别 Codex session"}</span>
+                </div>
+                <code>#{agent.paneId}</code>
+              </div>
+            ))}
+            {dashboard && !dashboard.agents.length ? <div className="empty-row">没有读取到 pane</div> : null}
+          </div>
+        </div>
+      </section>
+
+      {terminalTask ? <TerminalDialog task={terminalTask} onClose={() => setTerminalTask(null)} /> : null}
+      {historyTask ? <HistoryDialog task={historyTask} onClose={() => setHistoryTask(null)} /> : null}
+    </main>
+  );
+}
+
+function FocusTask({
+  task,
+  onOpenTerminal,
+  onOpenHistory,
+  onResume,
+}: {
+  task: DashboardTask;
+  onOpenTerminal: (task: DashboardTask) => void;
+  onOpenHistory: (task: DashboardTask) => void;
+  onResume: (task: DashboardTask) => Promise<void>;
+}) {
+  return (
+    <article className={`focus-card ${task.agentStatus}`}>
+      <div className="focus-card-header">
+        <div>
+          <span className="task-id">TASK-{task.id}</span>
+          <h3>{task.brief}</h3>
+        </div>
+        <StatusBadge status={task.agentStatus} />
+      </div>
+
+      <TaskActions task={task} onOpenTerminal={onOpenTerminal} onOpenHistory={onOpenHistory} onResume={onResume} />
+
+      <div className="task-meta-grid">
+        <Meta icon={<Terminal size={15} />} label="Session" value={task.sessionId || "未登记"} />
+        <Meta icon={<Monitor size={15} />} label="Pane" value={task.matchedPaneId ? `#${task.matchedPaneId}` : "未匹配"} />
+        <Meta icon={<GitBranch size={15} />} label="Branch" value={task.gitBranch || "-"} />
+        <Meta icon={<Activity size={15} />} label="Source" value={task.agentStatusSource} />
+      </div>
+
+      <div className="path-line">{task.workDir || "未设置工作目录"}</div>
+      {task.lastPaneText ? <pre className="terminal-tail">{tailLines(task.lastPaneText, 6)}</pre> : null}
+    </article>
+  );
+}
+
+function TaskRow({
+  task,
+  onOpenTerminal,
+  onOpenHistory,
+  onResume,
+}: {
+  task: DashboardTask;
+  onOpenTerminal: (task: DashboardTask) => void;
+  onOpenHistory: (task: DashboardTask) => void;
+  onResume: (task: DashboardTask) => Promise<void>;
+}) {
+  return (
+    <div className="task-row">
+      <div>
+        <span className="task-id">TASK-{task.id}</span>
+        <strong>{task.brief}</strong>
+        <p>{task.workDir || "未设置工作目录"}</p>
+      </div>
+      <div className="row-side">
+        <span className="plain-badge">{task.status}</span>
+        <StatusBadge status={task.agentStatus} />
+        <TaskActions task={task} onOpenTerminal={onOpenTerminal} onOpenHistory={onOpenHistory} onResume={onResume} compact />
+      </div>
+    </div>
+  );
+}
+
+function TaskActions({
+  task,
+  onOpenTerminal,
+  onOpenHistory,
+  onResume,
+  compact = false,
+}: {
+  task: DashboardTask;
+  onOpenTerminal: (task: DashboardTask) => void;
+  onOpenHistory: (task: DashboardTask) => void;
+  onResume: (task: DashboardTask) => Promise<void>;
+  compact?: boolean;
+}) {
+  const [resuming, setResuming] = React.useState(false);
+  const hasPane = Boolean(task.matchedPaneId);
+  const hasSession = Boolean(task.sessionId);
+
+  async function handleResume() {
+    setResuming(true);
+    try {
+      await onResume(task);
+    } finally {
+      setResuming(false);
+    }
+  }
+
+  if (!hasPane && !hasSession) return null;
+
+  return (
+    <div className={`task-actions ${compact ? "compact-actions" : ""}`}>
+      {hasPane ? (
+        <button type="button" onClick={() => onOpenTerminal(task)} title="打开终端交互">
+          <Terminal size={15} />
+          {!compact ? <span>交互</span> : null}
+        </button>
+      ) : null}
+      {hasSession ? (
+        <button type="button" onClick={() => onOpenHistory(task)} title="查看 Codex 会话历史">
+          <FileText size={15} />
+          {!compact ? <span>历史</span> : null}
+        </button>
+      ) : null}
+      {!hasPane && hasSession ? (
+        <button type="button" onClick={() => void handleResume()} disabled={resuming} title="继续 Codex 会话">
+          <Play size={15} />
+          {!compact ? <span>{resuming ? "启动中" : "继续"}</span> : null}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function TerminalDialog({ task, onClose }: { task: DashboardTask; onClose: () => void }) {
+  const paneId = task.matchedPaneId || "";
+  const [text, setText] = React.useState(task.lastPaneText || "");
+  const [input, setInput] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [directMode, setDirectMode] = React.useState(false);
+  const terminalRef = React.useRef<HTMLPreElement | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    let busy = false;
+    let timer = 0;
+
+    async function poll() {
+      if (cancelled || busy || !paneId) return;
+      busy = true;
+      try {
+        const snapshot = await invoke<TerminalSnapshot>("get_pane_snapshot", { paneId, lines: 100 });
+        if (!cancelled) {
+          setText(snapshot.text || "");
+          setError("");
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        busy = false;
+        if (!cancelled) timer = window.setTimeout(poll, 100);
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [paneId]);
+
+  React.useEffect(() => {
+    if (terminalRef.current) terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
+  }, [text]);
+
+  React.useEffect(() => {
+    if (directMode) terminalRef.current?.focus();
+  }, [directMode]);
+
+  async function sendText(value: string, enter = false, recordInput: boolean | null = null) {
+    if (!paneId || (!value && !enter)) return;
+    await invoke("send_pane_text", {
+      paneId,
+      text: value,
+      enter,
+      recordInput,
+    });
+  }
+
+  async function submitInput() {
+    const value = input;
+    if (!value.trim()) return;
+    setInput("");
+    await sendText(value, true, true);
+  }
+
+  async function handleDirectKey(event: React.KeyboardEvent<HTMLElement>) {
+    if (!directMode) return;
+    const payload = keyPayload(event);
+    if (!payload) return;
+    event.preventDefault();
+    try {
+      await sendText(payload.text, payload.enter, false);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handlePaste(event: React.ClipboardEvent<HTMLElement>) {
+    if (!directMode) return;
+    const value = event.clipboardData.getData("text");
+    if (!value) return;
+    event.preventDefault();
+    try {
+      await sendText(value, false, false);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <section className="modal terminal-modal">
+        <header className="modal-header">
+          <div>
+            <h2>{task.brief}</h2>
+            <p>Pane #{paneId} · 每 100ms 刷新最后 100 行</p>
+          </div>
+          <button className="close-button" onClick={onClose}>
+            关闭
+          </button>
+        </header>
+        {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+        <pre
+          className={`terminal-live ${directMode ? "direct" : ""}`}
+          tabIndex={0}
+          ref={terminalRef}
+          onKeyDown={(event) => void handleDirectKey(event)}
+          onPaste={(event) => void handlePaste(event)}
+        >
+          {text}
+        </pre>
+        <footer className="terminal-controls">
+          <button type="button" className={directMode ? "active-control" : ""} onClick={() => setDirectMode((value) => !value)}>
+            <Terminal size={15} />
+            <span>{directMode ? "直通输入中" : "焦点切到会话"}</span>
+          </button>
+          <input
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void submitInput();
+            }}
+            placeholder="输入命令或回复，回车发送"
+          />
+          <button type="button" onClick={() => void submitInput()}>
+            <Send size={15} />
+            <span>发送</span>
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function HistoryDialog({ task, onClose }: { task: DashboardTask; onClose: () => void }) {
+  const [history, setHistory] = React.useState<CodexHistory | null>(null);
+  const [error, setError] = React.useState("");
+
+  React.useEffect(() => {
+    let cancelled = false;
+    async function loadHistory() {
+      if (!task.sessionId) return;
+      try {
+        const next = await invoke<CodexHistory>("get_codex_session_history", { sessionId: task.sessionId });
+        if (!cancelled) setHistory(next);
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      }
+    }
+    void loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [task.sessionId]);
+
+  return (
+    <div className="modal-backdrop">
+      <section className="modal history-modal">
+        <header className="modal-header">
+          <div>
+            <h2>{task.brief}</h2>
+            <p>{history?.sessionFile || task.sessionId || "Codex session"}</p>
+          </div>
+          <button className="close-button" onClick={onClose}>
+            关闭
+          </button>
+        </header>
+        {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+        <div className="history-list">
+          {history?.messages.map((message) => (
+            <article className={`history-message ${message.role}`} key={`${message.line}-${message.role}`}>
+              <header>
+                <strong>{message.role}</strong>
+                <span>{formatDateTime(message.timestamp)}</span>
+              </header>
+              <pre>{message.text}</pre>
+            </article>
+          ))}
+          {!history && !error ? <div className="empty-row">正在读取会话历史</div> : null}
+          {history && !history.messages.length ? <div className="empty-row">没有提取到 Message 内容</div> : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+async function resumeSession(task: DashboardTask) {
+  if (!task.sessionId) return;
+  await invoke("resume_codex_session", { sessionId: task.sessionId });
+}
+
+function keyPayload(event: React.KeyboardEvent<HTMLElement>): { text: string; enter: boolean } | null {
+  if (event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.key.length === 1) return { text: event.key, enter: false };
+  switch (event.key) {
+    case "Enter":
+      return { text: "", enter: true };
+    case "Backspace":
+      return { text: "\u0008", enter: false };
+    case "Tab":
+      return { text: "\t", enter: false };
+    case "Escape":
+      return { text: "\u001b", enter: false };
+    case "ArrowUp":
+      return { text: "\u001b[A", enter: false };
+    case "ArrowDown":
+      return { text: "\u001b[B", enter: false };
+    case "ArrowRight":
+      return { text: "\u001b[C", enter: false };
+    case "ArrowLeft":
+      return { text: "\u001b[D", enter: false };
+    case "Delete":
+      return { text: "\u001b[3~", enter: false };
+    default:
+      return null;
+  }
+}
+
+function Metric({ label, value, tone }: { label: string; value: string; tone?: "active" }) {
+  return (
+    <div className={`metric ${tone ?? ""}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function Meta({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="meta-item">
+      {icon}
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: AgentStatus }) {
+  return <span className={`status-badge ${status}`}>{statusLabel(status)}</span>;
+}
+
+function StatusDot({ status }: { status: AgentStatus }) {
+  return <span className={`status-dot ${status}`} />;
+}
+
+function StateBand({ icon, text, tone = "info" }: { icon: React.ReactNode; text: string; tone?: "info" | "warn" | "error" }) {
+  return (
+    <div className={`state-band ${tone}`}>
+      {icon}
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function statusLabel(status: AgentStatus) {
+  switch (status) {
+    case "working":
+      return "Working";
+    case "approval":
+      return "等待批准";
+    case "idle_or_done":
+      return "空闲/完成";
+    default:
+      return "未知";
+  }
+}
+
+function formatDateTime(value: string) {
+  if (!value || value === "unknown") return "unknown";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function tailLines(text: string, count: number) {
+  return text.split(/\r?\n/).slice(-count).join("\n").trim();
+}
+
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);
