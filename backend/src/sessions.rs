@@ -31,7 +31,8 @@ pub fn read_session_events(session_id: &str, limit: usize) -> Result<Vec<String>
     let Some(path) = find_session_file(session_id)? else {
         return Ok(Vec::new());
     };
-    let file = fs::File::open(&path).with_context(|| format!("failed to open {}", path.display()))?;
+    let file =
+        fs::File::open(&path).with_context(|| format!("failed to open {}", path.display()))?;
     let reader = BufReader::new(file);
     let mut events = VecDeque::new();
     for line in reader.lines().map_while(|line| line.ok()) {
@@ -144,7 +145,11 @@ fn render_response_item(payload: &Value) -> Option<String> {
     if text.is_empty() || is_bootstrap_context(&text) {
         return None;
     }
-    let label = if role == "assistant" { "Assistant" } else { "User" };
+    let label = if role == "assistant" {
+        "Assistant"
+    } else {
+        "User"
+    };
     Some(format!("{label}: {text}"))
 }
 

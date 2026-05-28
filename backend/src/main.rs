@@ -99,6 +99,7 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/api/task-api", get(task_api))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route(
             "/api/tasks/:id",
@@ -128,6 +129,46 @@ async fn health() -> Json<Health> {
         ok: true,
         service: "task-board-backend",
     })
+}
+
+async fn task_api() -> Json<serde_json::Value> {
+    let base_url = task_api_base_url();
+    Json(json!({
+        "ok": true,
+        "data": {
+            "baseUrl": base_url,
+            "statuses": ["头脑风暴中", "待领取", "进行中", "计划待确认", "待合并", "已完成"],
+            "rules": [
+                "Worker 可以创建、更新、删除任务。",
+                "Worker 不要把任务设为 已完成；该状态需要 userConfirmedCompleted=true，只给用户确认后使用。",
+                "开发完成并自测后，把任务更新为 待合并。需要用户确认计划时，把任务更新为 计划待确认。"
+            ],
+            "endpoints": {
+                "list": { "method": "GET", "url": format!("{base_url}/api/tasks") },
+                "create": { "method": "POST", "url": format!("{base_url}/api/tasks") },
+                "get": { "method": "GET", "url": format!("{base_url}/api/tasks/:id") },
+                "update": { "method": "PATCH", "url": format!("{base_url}/api/tasks/:id") },
+                "delete": { "method": "DELETE", "url": format!("{base_url}/api/tasks/:id") }
+            },
+            "examples": {
+                "create": {
+                    "brief": "实现某功能",
+                    "status": "待领取",
+                    "detail": "详细需求",
+                    "assignee": "codex",
+                    "sessionId": "optional",
+                    "workDir": "optional"
+                },
+                "updateStatus": {
+                    "status": "待合并"
+                },
+                "completeByUserOnly": {
+                    "status": "已完成",
+                    "userConfirmedCompleted": true
+                }
+            }
+        }
+    }))
 }
 
 async fn list_tasks(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
@@ -271,4 +312,9 @@ async fn assign_task(
         .assign_task(&worker_id, input, &state.tasks)
         .await?;
     Ok(Json(json!({ "ok": true, "data": result })))
+}
+
+fn task_api_base_url() -> String {
+    let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
+    format!("http://{addr}")
 }

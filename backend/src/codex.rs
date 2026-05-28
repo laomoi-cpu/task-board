@@ -399,7 +399,10 @@ mod tests {
     #[test]
     fn hides_internal_events_without_text() {
         assert_eq!(render_event(&json!({ "type": "token_count" })), None);
-        assert_eq!(render_event(&json!({ "method": "window/logMessage" })), None);
+        assert_eq!(
+            render_event(&json!({ "method": "window/logMessage" })),
+            None
+        );
     }
 
     #[test]

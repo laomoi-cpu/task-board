@@ -277,6 +277,7 @@ fn dedupe_events(events: Vec<String>, limit: usize) -> Vec<String> {
 }
 
 fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> String {
+    let api_base = task_api_base_url();
     format!(
         r#"你现在接到一个新任务。
 
@@ -289,13 +290,24 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
 
 要求:
 1. 这个任务已经由 Task Board backend 注册为 进行中，不要调用外部 tasktodo。
-2. 如果需要计划，请先输出计划并等待确认。
-3. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
-4. 完成开发和自测后，在回复里明确说明“任务可进入待合并”，由 Task Board 更新状态。
-5. 所有改动保持在当前工作目录内。
+2. 可以使用 Task Board HTTP API 更新任务状态和详情。
+   - 查询接口说明: GET {api_base}/api/task-api
+   - 查看任务: GET {api_base}/api/tasks/{task_id}
+   - 更新任务: PATCH {api_base}/api/tasks/{task_id}
+   - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"待合并"}}'
+   - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"计划待确认","detail":"这里写计划"}}'
+3. 如果需要计划，请先把任务状态更新为 计划待确认，并在回复里说明等待用户确认。
+4. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
+5. 完成开发和自测后，把任务状态更新为 待合并，并在回复里说明验证结果。
+6. 所有改动保持在当前工作目录内。
 "#,
         detail = detail.unwrap_or("-")
     )
+}
+
+fn task_api_base_url() -> String {
+    let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
+    format!("http://{addr}")
 }
 
 fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {
