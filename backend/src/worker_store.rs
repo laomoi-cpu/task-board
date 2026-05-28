@@ -11,6 +11,7 @@ pub struct PersistedWorker {
     pub name: String,
     pub work_dir: String,
     pub session_id: Option<String>,
+    pub session_path: Option<String>,
     pub model: String,
 }
 
@@ -41,6 +42,7 @@ impl WorkerStore {
                 name TEXT NOT NULL,
                 work_dir TEXT NOT NULL,
                 session_id TEXT,
+                session_path TEXT,
                 model TEXT NOT NULL DEFAULT 'gpt-5.5',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -62,6 +64,7 @@ impl WorkerStore {
             "#,
         )?;
         ensure_column(&conn, "workers", "model", "TEXT NOT NULL DEFAULT 'gpt-5.5'")?;
+        ensure_column(&conn, "workers", "session_path", "TEXT")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -71,7 +74,7 @@ impl WorkerStore {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, name, work_dir, session_id, model
+            SELECT id, name, work_dir, session_id, session_path, model
             FROM workers
             ORDER BY updated_at DESC, created_at DESC
             "#,
@@ -82,7 +85,8 @@ impl WorkerStore {
                 name: row.get(1)?,
                 work_dir: row.get(2)?,
                 session_id: row.get(3)?,
-                model: row.get(4)?,
+                session_path: row.get(4)?,
+                model: row.get(5)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -94,12 +98,13 @@ impl WorkerStore {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
-            INSERT INTO workers (id, name, work_dir, session_id, model, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+            INSERT INTO workers (id, name, work_dir, session_id, session_path, model, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 work_dir = excluded.work_dir,
                 session_id = excluded.session_id,
+                session_path = excluded.session_path,
                 model = excluded.model,
                 updated_at = excluded.updated_at
             "#,
@@ -108,6 +113,7 @@ impl WorkerStore {
                 worker.name,
                 worker.work_dir,
                 worker.session_id,
+                worker.session_path,
                 normalize_model(&worker.model),
                 now
             ],
@@ -230,6 +236,7 @@ mod tests {
                 name: "worker".to_string(),
                 work_dir: "C:\\projects\\mgame".to_string(),
                 session_id: Some("s1".to_string()),
+                session_path: Some("C:\\sessions\\s1.jsonl".to_string()),
                 model: "gpt-5.5".to_string(),
             })
             .expect("worker should save");
@@ -237,6 +244,10 @@ mod tests {
         let workers = store.list().expect("workers should list");
         assert_eq!(workers.len(), 1);
         assert_eq!(workers[0].session_id.as_deref(), Some("s1"));
+        assert_eq!(
+            workers[0].session_path.as_deref(),
+            Some("C:\\sessions\\s1.jsonl")
+        );
         assert_eq!(workers[0].model, "gpt-5.5");
         assert_eq!(
             store
@@ -261,6 +272,7 @@ mod tests {
                 name: "worker 2".to_string(),
                 work_dir: "C:\\projects\\mgame2".to_string(),
                 session_id: Some("s1".to_string()),
+                session_path: None,
                 model: "gpt-5.1".to_string(),
             })
             .expect("second worker should save");

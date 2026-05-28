@@ -49,6 +49,8 @@ type Worker = {
   name: string;
   workDir: string;
   sessionId?: string | null;
+  activeSessionId?: string | null;
+  sessionPath?: string | null;
   model: string;
   pid: number;
   running: boolean;
@@ -494,6 +496,7 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
           workDir,
           model,
           sessionId: sessionId || null,
+          sessionPath: sessions.find((session) => session.sessionId === sessionId)?.path ?? null,
         }),
       });
       onDone();
@@ -701,7 +704,11 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   return (
     <Modal
       title={currentWorker.name}
-      subtitle={`${currentWorker.sessionId || `pid ${currentWorker.pid}`} · ${currentWorker.workDir}`}
+      subtitle={`${currentWorker.sessionId || `pid ${currentWorker.pid}`} ${
+        currentWorker.activeSessionId && currentWorker.activeSessionId !== currentWorker.sessionId
+          ? `(active ${currentWorker.activeSessionId})`
+          : ""
+      } · ${currentWorker.workDir}`}
       onClose={onClose}
       actions={
         <button

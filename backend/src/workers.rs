@@ -28,6 +28,7 @@ pub struct CreateWorkerRequest {
     pub name: Option<String>,
     pub work_dir: String,
     pub session_id: Option<String>,
+    pub session_path: Option<String>,
     pub model: Option<String>,
 }
 
@@ -96,6 +97,8 @@ pub struct WorkerSnapshot {
     pub name: String,
     pub work_dir: String,
     pub session_id: Option<String>,
+    pub active_session_id: Option<String>,
+    pub session_path: Option<String>,
     pub model: String,
     pub pid: u32,
     pub running: bool,
@@ -117,6 +120,7 @@ pub struct Worker {
     id: String,
     name: String,
     assigned_task_ids: RwLock<Vec<i64>>,
+    session_path: StdRwLock<Option<String>>,
     codex: StdRwLock<Arc<CodexAppServer>>,
 }
 
@@ -155,11 +159,19 @@ impl WorkerManager {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| short_id(&id));
         let model = normalize_model(input.model);
-        let codex = CodexAppServer::start(work_dir, input.session_id, model.clone()).await?;
+        let session_path = input.session_path.filter(|value| !value.trim().is_empty());
+        let codex = CodexAppServer::start(
+            work_dir,
+            input.session_id,
+            session_path.as_ref().map(PathBuf::from),
+            model.clone(),
+        )
+        .await?;
         let worker = Arc::new(Worker {
             id: id.clone(),
             name,
             assigned_task_ids: RwLock::new(Vec::new()),
+            session_path: StdRwLock::new(session_path),
             codex: StdRwLock::new(codex),
         });
         let snapshot = worker.snapshot();
@@ -168,6 +180,7 @@ impl WorkerManager {
             name: snapshot.name.clone(),
             work_dir: snapshot.work_dir.clone(),
             session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
@@ -223,6 +236,7 @@ impl WorkerManager {
             name: snapshot.name.clone(),
             work_dir: snapshot.work_dir.clone(),
             session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
         })?;
         Ok(snapshot)
@@ -332,6 +346,7 @@ impl WorkerManager {
             match CodexAppServer::start(
                 work_dir,
                 persisted.session_id.clone(),
+                persisted.session_path.as_ref().map(PathBuf::from),
                 persisted.model.clone(),
             )
             .await
@@ -343,6 +358,7 @@ impl WorkerManager {
                         assigned_task_ids: RwLock::new(
                             self.tasks.active_task_ids_for_worker(&persisted.id)?,
                         ),
+                        session_path: StdRwLock::new(persisted.session_path.clone()),
                         codex: StdRwLock::new(codex),
                     });
                     let snapshot = worker.snapshot();
@@ -351,6 +367,7 @@ impl WorkerManager {
                         name: snapshot.name.clone(),
                         work_dir: snapshot.work_dir.clone(),
                         session_id: snapshot.session_id.clone(),
+                        session_path: snapshot.session_path.clone(),
                         model: snapshot.model.clone(),
                     })?;
                     if let Some(session_id) = snapshot.session_id.as_deref() {
@@ -417,17 +434,27 @@ impl WorkerManager {
         current.stop();
         drop(current);
 
-        let codex = CodexAppServer::start(work_dir, Some(session_id), model).await?;
+        let session_path =
+            sessions::find_session_file(&session_id)?.map(|path| path.display().to_string());
+        let codex = CodexAppServer::start(
+            work_dir,
+            Some(session_id),
+            session_path.as_ref().map(PathBuf::from),
+            model,
+        )
+        .await?;
         {
             let mut handle = worker.codex.write().unwrap();
             *handle = codex;
         }
+        *worker.session_path.write().unwrap() = session_path;
         let snapshot = worker.snapshot();
         self.store.upsert(&PersistedWorker {
             id: snapshot.id.clone(),
             name: snapshot.name.clone(),
             work_dir: snapshot.work_dir.clone(),
             session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
@@ -463,6 +490,7 @@ impl Worker {
 
     fn snapshot(&self) -> WorkerSnapshot {
         let codex = self.codex();
+        let session_path = self.session_path.read().unwrap().clone();
         let recent_events = self.events(20);
         let status = classify_worker_status(codex.is_running(), &recent_events);
         let assigned_task_ids = self
@@ -475,6 +503,8 @@ impl Worker {
             name: self.name.clone(),
             work_dir: codex.cwd(),
             session_id: codex.session_id(),
+            active_session_id: codex.active_session_id(),
+            session_path,
             model: codex.model(),
             pid: codex.pid(),
             running: codex.is_running(),
@@ -487,17 +517,24 @@ impl Worker {
     fn events(&self, limit: usize) -> Vec<String> {
         let codex = self.codex();
         let mut events = codex.events(limit);
-        if let Some(session_id) = codex.session_id() {
-            if let Ok(session_events) = sessions::read_session_events(&session_id, limit) {
-                if !session_events.is_empty() {
-                    events.retain(|event| {
-                        !event.starts_with("User: ")
-                            && !event.starts_with("Assistant: ")
-                            && !event.starts_with("Status: ")
-                    });
-                }
-                events.extend(session_events);
+        let session_ids = [codex.session_id(), codex.active_session_id()];
+        let mut session_events = Vec::new();
+        let mut seen_sessions = std::collections::HashSet::new();
+        for session_id in session_ids.into_iter().flatten() {
+            if !seen_sessions.insert(session_id.clone()) {
+                continue;
             }
+            if let Ok(mut next_events) = sessions::read_session_events(&session_id, limit) {
+                session_events.append(&mut next_events);
+            }
+        }
+        if !session_events.is_empty() {
+            events.retain(|event| {
+                !event.starts_with("User: ")
+                    && !event.starts_with("Assistant: ")
+                    && !event.starts_with("Status: ")
+            });
+            events.extend(session_events);
         }
         dedupe_events(events, limit)
     }

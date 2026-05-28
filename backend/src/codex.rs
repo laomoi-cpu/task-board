@@ -15,6 +15,7 @@ use std::{
 
 pub struct CodexAppServer {
     session_id: Mutex<Option<String>>,
+    active_session_id: Mutex<Option<String>>,
     thread_id: Mutex<Option<String>>,
     cwd: PathBuf,
     pid: u32,
@@ -25,6 +26,7 @@ pub struct CodexAppServer {
     events: Mutex<VecDeque<Value>>,
     next_id: Mutex<u64>,
     resume_session_id: Option<String>,
+    resume_session_path: Option<PathBuf>,
     model: Mutex<String>,
 }
 
@@ -32,6 +34,7 @@ impl CodexAppServer {
     pub async fn start(
         cwd: PathBuf,
         resume_session_id: Option<String>,
+        resume_session_path: Option<PathBuf>,
         model: String,
     ) -> Result<Arc<Self>> {
         let mut command = codex_command(vec![
@@ -63,6 +66,7 @@ impl CodexAppServer {
 
         let server = Arc::new(Self {
             session_id: Mutex::new(resume_session_id.clone()),
+            active_session_id: Mutex::new(None),
             thread_id: Mutex::new(None),
             cwd,
             pid: child.id(),
@@ -73,6 +77,7 @@ impl CodexAppServer {
             events: Mutex::new(VecDeque::new()),
             next_id: Mutex::new(1),
             resume_session_id,
+            resume_session_path,
             model: Mutex::new(normalize_model(model)),
         });
 
@@ -92,6 +97,10 @@ impl CodexAppServer {
 
     pub fn session_id(&self) -> Option<String> {
         self.session_id.lock().unwrap().clone()
+    }
+
+    pub fn active_session_id(&self) -> Option<String> {
+        self.active_session_id.lock().unwrap().clone()
     }
 
     pub fn model(&self) -> String {
@@ -160,21 +169,10 @@ impl CodexAppServer {
             Duration::from_secs(30),
         )?;
         self.notify("initialized", Value::Null)?;
-        let resume_file = self
-            .resume_session_id
-            .as_deref()
-            .map(|session_id| {
-                let path = sessions::find_session_file(session_id)?;
-                if path.is_none() {
-                    self.push_event(json!({
-                        "type": "backend_ready",
-                        "text": format!("resume file not found for {session_id}; starting a new Codex thread")
-                    }));
-                }
-                Ok::<_, anyhow::Error>(path)
-            })
-            .transpose()?
-            .flatten();
+        let resume_file = self.resolve_resume_file()?;
+        if resume_file.is_none() {
+            *self.session_id.lock().unwrap() = None;
+        }
         let result = self.request(
             "thread/start",
             build_thread_start_params(&self.cwd, &self.model(), resume_file.as_deref()),
@@ -183,6 +181,29 @@ impl CodexAppServer {
         self.update_thread_from_value(&result);
         self.push_event(json!({ "type": "backend_ready", "text": "worker ready" }));
         Ok(())
+    }
+
+    fn resolve_resume_file(&self) -> Result<Option<PathBuf>> {
+        if let Some(path) = self.resume_session_path.as_ref() {
+            if path.is_file() {
+                return Ok(Some(path.clone()));
+            }
+            self.push_event(json!({
+                "type": "backend_ready",
+                "text": format!("resume file path not found: {}", path.display())
+            }));
+        }
+        let Some(session_id) = self.resume_session_id.as_deref() else {
+            return Ok(None);
+        };
+        let path = sessions::find_session_file(session_id)?;
+        if path.is_none() {
+            self.push_event(json!({
+                "type": "backend_ready",
+                "text": format!("resume file not found for {session_id}; starting a new Codex thread")
+            }));
+        }
+        Ok(path)
     }
 
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
@@ -289,7 +310,11 @@ impl CodexAppServer {
                 .and_then(Value::as_str)
             {
                 *self.thread_id.lock().unwrap() = Some(id.to_string());
-                *self.session_id.lock().unwrap() = Some(id.to_string());
+                *self.active_session_id.lock().unwrap() = Some(id.to_string());
+                let mut session_id = self.session_id.lock().unwrap();
+                if session_id.is_none() {
+                    *session_id = Some(id.to_string());
+                }
             }
         }
     }
