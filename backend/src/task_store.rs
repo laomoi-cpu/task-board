@@ -6,6 +6,8 @@ use std::{fmt, path::PathBuf, sync::Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskStatus {
+    #[serde(rename = "草稿")]
+    Draft,
     #[serde(rename = "头脑风暴中")]
     Brainstorming,
     #[serde(rename = "待领取")]
@@ -23,6 +25,7 @@ pub enum TaskStatus {
 impl TaskStatus {
     pub fn as_str(self) -> &'static str {
         match self {
+            TaskStatus::Draft => "草稿",
             TaskStatus::Brainstorming => "头脑风暴中",
             TaskStatus::Todo => "待领取",
             TaskStatus::InProgress => "进行中",
@@ -34,6 +37,7 @@ impl TaskStatus {
 
     fn parse(value: &str) -> Result<Self> {
         match value {
+            "草稿" => Ok(TaskStatus::Draft),
             "头脑风暴中" => Ok(TaskStatus::Brainstorming),
             "待领取" => Ok(TaskStatus::Todo),
             "进行中" => Ok(TaskStatus::InProgress),
@@ -326,7 +330,7 @@ fn apply_status_transition(task: &mut Task, next: TaskStatus) {
 }
 
 fn normalize_assignee(status: TaskStatus, assignee: Option<String>) -> Option<String> {
-    if status == TaskStatus::Brainstorming {
+    if status == TaskStatus::Draft || status == TaskStatus::Brainstorming {
         None
     } else {
         assignee.filter(|value| !value.trim().is_empty())

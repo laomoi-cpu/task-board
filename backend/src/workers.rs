@@ -39,6 +39,7 @@ pub struct SendWorkerMessage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignTaskRequest {
+    pub task_id: Option<i64>,
     pub brief: String,
     pub detail: Option<String>,
     pub create_worktree: bool,
@@ -220,25 +221,40 @@ impl WorkerManager {
             ));
         }
 
-        let task = self.tasks.create(TaskCreate {
-            brief: input.brief.clone(),
-            status: Some(TaskStatus::InProgress),
-            detail: input.detail.clone(),
-            assignee: Some("codex".to_string()),
-            worker_id: Some(worker_id.to_string()),
-            session_id: worker.codex.session_id(),
-            work_dir: Some(worker.codex.cwd()),
-            git_branch: None,
-        })?;
-        let _ = self.tasks.update(
-            task.id,
-            TaskPatch {
-                session_id: Some(worker.codex.session_id()),
-                worker_id: Some(Some(worker_id.to_string())),
-                ..TaskPatch::default()
-            },
-        )?;
-        worker.assigned_task_ids.write().await.push(task.id);
+        let task = if let Some(task_id) = input.task_id {
+            self.tasks
+                .update(
+                    task_id,
+                    TaskPatch {
+                        brief: Some(input.brief.clone()),
+                        status: Some(TaskStatus::InProgress),
+                        detail: Some(input.detail.clone()),
+                        assignee: Some(Some("codex".to_string())),
+                        worker_id: Some(Some(worker_id.to_string())),
+                        session_id: Some(worker.codex.session_id()),
+                        work_dir: Some(Some(worker.codex.cwd())),
+                        git_branch: Some(None),
+                        ..TaskPatch::default()
+                    },
+                )?
+                .ok_or_else(|| anyhow!("task {task_id} not found"))?
+        } else {
+            self.tasks.create(TaskCreate {
+                brief: input.brief.clone(),
+                status: Some(TaskStatus::InProgress),
+                detail: input.detail.clone(),
+                assignee: Some("codex".to_string()),
+                worker_id: Some(worker_id.to_string()),
+                session_id: worker.codex.session_id(),
+                work_dir: Some(worker.codex.cwd()),
+                git_branch: None,
+            })?
+        };
+        let mut assigned_task_ids = worker.assigned_task_ids.write().await;
+        if !assigned_task_ids.contains(&task.id) {
+            assigned_task_ids.push(task.id);
+        }
+        drop(assigned_task_ids);
         let prompt = build_assignment_prompt(&task.brief, input.detail.as_deref(), task.id);
         worker.codex.send_user_message(prompt)?;
         Ok(AssignTaskResult {

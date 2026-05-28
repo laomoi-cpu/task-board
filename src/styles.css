@@ -219,6 +219,18 @@ button:disabled {
   border: 1px solid #d7e0eb;
   border-radius: 8px;
   background: #ffffff;
+  cursor: pointer;
+  text-align: left;
+}
+
+.task-card:hover,
+.task-card:focus-visible {
+  border-color: #9fb2c9;
+  outline: none;
+}
+
+.task-card.compact {
+  padding: 10px 11px;
 }
 
 .task-card-top,
@@ -238,6 +250,12 @@ button:disabled {
   margin: 10px 0 0;
   font-size: 16px;
   line-height: 1.35;
+}
+
+.task-card.compact h4 {
+  margin-top: 8px;
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .task-card p {

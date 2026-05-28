@@ -22,7 +22,7 @@ type ApiEnvelope<T> = {
   error?: string;
 };
 
-type TaskStatus = "头脑风暴中" | "待领取" | "进行中" | "计划待确认" | "待合并" | "已完成";
+type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "计划待确认" | "待合并" | "已完成";
 type WorkerStatus = "working" | "attention" | "idle" | "offline";
 
 type Task = {
@@ -128,6 +128,7 @@ function App() {
   const [error, setError] = React.useState("");
   const [apiBase, setApiBase] = React.useState(activeApiBase);
   const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
+  const [editingTask, setEditingTask] = React.useState<Task | null>(null);
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
   const [activeWorker, setActiveWorker] = React.useState<Worker | null>(null);
 
@@ -168,7 +169,14 @@ function App() {
         <div className="top-actions">
           <Metric label="任务" value={String(tasks.length)} />
           <Metric label="Workers" value={String(workers.length)} tone="active" />
-          <button className="icon-button" onClick={() => setTaskDialogOpen(true)} title="添加任务">
+          <button
+            className="icon-button"
+            onClick={() => {
+              setEditingTask(null);
+              setTaskDialogOpen(true);
+            }}
+            title="添加任务"
+          >
             <Plus size={18} />
           </button>
           <button className="icon-button" onClick={() => setWorkerDialogOpen(true)} title="添加 worker">
@@ -186,9 +194,9 @@ function App() {
       <section className="board-section task-board-section">
         <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
         <div className="task-lanes">
-          <TaskLane title="进行中" tasks={activeTasks} workers={workers} />
-          <TaskLane title="需要确认" tasks={attentionTasks} workers={workers} />
-          <TaskLane title="待处理" tasks={waitingTasks} workers={workers} />
+          <TaskLane title="进行中" tasks={activeTasks} workers={workers} onEdit={setEditingTaskAndOpen} />
+          <TaskLane title="需要确认" tasks={attentionTasks} workers={workers} onEdit={setEditingTaskAndOpen} />
+          <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
         </div>
       </section>
 
@@ -218,7 +226,15 @@ function App() {
       </section>
 
       {taskDialogOpen ? (
-        <TaskDialog workers={workers} onClose={() => setTaskDialogOpen(false)} onDone={() => void load(false)} />
+        <TaskDialog
+          task={editingTask}
+          workers={workers}
+          onClose={() => {
+            setTaskDialogOpen(false);
+            setEditingTask(null);
+          }}
+          onDone={() => void load(false)}
+        />
       ) : null}
       {workerDialogOpen ? <WorkerDialog onClose={() => setWorkerDialogOpen(false)} onDone={() => void load(false)} /> : null}
       {activeWorker ? (
@@ -234,9 +250,26 @@ function App() {
       ) : null}
     </main>
   );
+
+  function setEditingTaskAndOpen(task: Task) {
+    setEditingTask(task);
+    setTaskDialogOpen(true);
+  }
 }
 
-function TaskLane({ title, tasks, workers }: { title: string; tasks: Task[]; workers: Worker[] }) {
+function TaskLane({
+  title,
+  tasks,
+  workers,
+  onEdit,
+  compact = false,
+}: {
+  title: string;
+  tasks: Task[];
+  workers: Worker[];
+  onEdit: (task: Task) => void;
+  compact?: boolean;
+}) {
   return (
     <div className="task-lane">
       <header>
@@ -245,17 +278,28 @@ function TaskLane({ title, tasks, workers }: { title: string; tasks: Task[]; wor
       </header>
       <div className="task-stack">
         {tasks.map((task) => (
-          <article className="task-card" key={task.id}>
+          <article
+            className={`task-card ${compact ? "compact" : ""}`}
+            key={task.id}
+            role="button"
+            tabIndex={0}
+            onClick={() => onEdit(task)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") onEdit(task);
+            }}
+          >
             <div className="task-card-top">
               <span className="task-id">TASK-{task.id}</span>
               <StatusBadge status={task.status} />
             </div>
-            <h4>{task.brief}</h4>
-            {task.detail ? <p>{task.detail}</p> : null}
-            <footer>
-              <span>{task.workDir || "未绑定工作目录"}</span>
-              <strong>{workerNameForTask(task, workers)}</strong>
-            </footer>
+            <h4>{compact ? taskTitlePreview(task.brief) : task.brief}</h4>
+            {!compact && task.detail ? <p>{task.detail}</p> : null}
+            {!compact ? (
+              <footer>
+                <span>{task.workDir || "未绑定工作目录"}</span>
+                <strong>{workerNameForTask(task, workers)}</strong>
+              </footer>
+            ) : null}
           </article>
         ))}
         {!tasks.length ? <div className="empty-row">暂无任务</div> : null}
@@ -264,28 +308,64 @@ function TaskLane({ title, tasks, workers }: { title: string; tasks: Task[]; wor
   );
 }
 
-function TaskDialog({ workers, onClose, onDone }: { workers: Worker[]; onClose: () => void; onDone: () => void }) {
-  const [brief, setBrief] = React.useState("");
-  const [detail, setDetail] = React.useState("");
-  const [workerId, setWorkerId] = React.useState(workers[0]?.id ?? "");
+function TaskDialog({
+  task,
+  workers,
+  onClose,
+  onDone,
+}: {
+  task: Task | null;
+  workers: Worker[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [brief, setBrief] = React.useState(task?.brief ?? "");
+  const [detail, setDetail] = React.useState(task?.detail ?? "");
+  const [workerId, setWorkerId] = React.useState(task ? workerIdForTask(task, workers) : "");
   const [createWorktree, setCreateWorktree] = React.useState(false);
   const [clearContext, setClearContext] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
 
   async function submit() {
-    if (!brief.trim() || !workerId) return;
+    if (!brief.trim()) return;
     setSaving(true);
     try {
-      await api(`/workers/${workerId}/assign-task`, {
-        method: "POST",
-        body: JSON.stringify({
-          brief,
-          detail: detail || null,
-          createWorktree,
-          clearContext,
-        }),
-      });
+      if (workerId) {
+        await api(`/workers/${workerId}/assign-task`, {
+          method: "POST",
+          body: JSON.stringify({
+            taskId: task?.id ?? null,
+            brief,
+            detail: detail || null,
+            createWorktree,
+            clearContext,
+          }),
+        });
+      } else if (task) {
+        await api(`/tasks/${task.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            brief,
+            detail: detail || null,
+            status: "草稿",
+            assignee: null,
+            workerId: null,
+            sessionId: null,
+            workDir: null,
+            gitBranch: null,
+          }),
+        });
+      } else {
+        await api("/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            brief,
+            detail: detail || null,
+            status: "草稿",
+          }),
+        });
+      }
       onDone();
       onClose();
     } catch (err) {
@@ -296,7 +376,11 @@ function TaskDialog({ workers, onClose, onDone }: { workers: Worker[]; onClose: 
   }
 
   return (
-    <Modal title="添加任务" subtitle="任务会被注册到内置 backend，并发送给选中的 worker" onClose={onClose}>
+    <Modal
+      title={task ? `编辑 TASK-${task.id}` : "添加任务"}
+      subtitle="不选择 worker 时保存为草稿；选择 worker 后会立即分配"
+      onClose={onClose}
+    >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="form-grid">
         <label>
@@ -310,6 +394,7 @@ function TaskDialog({ workers, onClose, onDone }: { workers: Worker[]; onClose: 
         <label>
           <span>Worker</span>
           <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
+            <option value="">无 worker - 保存草稿</option>
             {workers.map((worker) => (
               <option value={worker.id} key={worker.id}>
                 {worker.name} - {worker.workDir}
@@ -317,19 +402,23 @@ function TaskDialog({ workers, onClose, onDone }: { workers: Worker[]; onClose: 
             ))}
           </select>
         </label>
-        <label className="inline-check">
-          <input type="checkbox" checked={createWorktree} onChange={(event) => setCreateWorktree(event.target.checked)} />
-          <span>同时创建新 worktree</span>
-        </label>
-        <label className="inline-check">
-          <input type="checkbox" checked={clearContext} onChange={(event) => setClearContext(event.target.checked)} />
-          <span>clear 上下文后执行</span>
-        </label>
+        {workerId ? (
+          <>
+            <label className="inline-check">
+              <input type="checkbox" checked={createWorktree} onChange={(event) => setCreateWorktree(event.target.checked)} />
+              <span>同时创建新 worktree</span>
+            </label>
+            <label className="inline-check">
+              <input type="checkbox" checked={clearContext} onChange={(event) => setClearContext(event.target.checked)} />
+              <span>clear 上下文后执行</span>
+            </label>
+          </>
+        ) : null}
       </div>
       <DialogActions>
         <button onClick={onClose}>取消</button>
-        <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
-          {saving ? "分配中" : "确定"}
+        <button className="primary-button" disabled={saving || !brief.trim()} onClick={() => void submit()}>
+          {saving ? "保存中" : workerId ? "分配" : "保存草稿"}
         </button>
       </DialogActions>
     </Modal>
@@ -654,14 +743,28 @@ function workerStatusLabel(status: WorkerStatus) {
 }
 
 function workerNameForTask(task: Task, workers: Worker[]) {
+  const workerId = workerIdForTask(task, workers);
+  if (workerId) {
+    const byId = workers.find((worker) => worker.id === workerId);
+    return byId?.name ?? `Worker ${workerId.slice(-8)}`;
+  }
+  return "未分配";
+}
+
+function workerIdForTask(task: Task, workers: Worker[]) {
   if (task.workerId) {
-    const byId = workers.find((worker) => worker.id === task.workerId);
-    return byId?.name ?? `Worker ${task.workerId.slice(-8)}`;
+    return task.workerId;
   }
   const bySession = workers.find((worker) => worker.sessionId && worker.sessionId === task.sessionId);
-  if (bySession) return bySession.name;
+  if (bySession) return bySession.id;
   const byTask = workers.find((worker) => worker.assignedTaskIds.includes(task.id));
-  return byTask?.name ?? "未分配";
+  return byTask?.id ?? "";
+}
+
+function taskTitlePreview(value: string) {
+  const text = value.trim();
+  if (text.length <= 10) return text;
+  return `${text.slice(0, 9)}…`;
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

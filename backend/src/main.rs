@@ -139,7 +139,7 @@ async fn task_api() -> Json<serde_json::Value> {
         "ok": true,
         "data": {
             "baseUrl": base_url,
-            "statuses": ["头脑风暴中", "待领取", "进行中", "计划待确认", "待合并", "已完成"],
+            "statuses": ["草稿", "头脑风暴中", "待领取", "进行中", "计划待确认", "待合并", "已完成"],
             "rules": [
                 "Worker 可以创建、更新、删除任务。",
                 "Worker 不要把任务设为 已完成；该状态需要 userConfirmedCompleted=true，只给用户确认后使用。",
