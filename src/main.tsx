@@ -94,6 +94,7 @@ type LaunchWorktreeResult = {
   workDir: string;
   createdWorktree: boolean;
   started: boolean;
+  appServer: boolean;
 };
 
 type WorktreeJobStatus = "running" | "succeeded" | "failed";
@@ -104,6 +105,7 @@ type WorktreeJobSnapshot = {
   workDir: string;
   createWorktree: boolean;
   startEcodex: boolean;
+  appServer: boolean;
   status: WorktreeJobStatus;
   message: string;
   log: string[];
@@ -171,10 +173,10 @@ function App() {
   );
 
   const launchWorktree = React.useCallback(
-    async (target: WorktreeName, createWorktree: boolean, startEcodex: boolean) => {
+    async (target: WorktreeName, createWorktree: boolean, startEcodex: boolean, appServer: boolean) => {
       setLaunchingTarget(target);
       try {
-        const job = await invoke<WorktreeJobSnapshot>("start_worktree_launch", { target, createWorktree, startEcodex });
+        const job = await invoke<WorktreeJobSnapshot>("start_worktree_launch", { target, createWorktree, startEcodex, appServer });
         setWorktreeJob(job);
       } catch (error) {
         setFatalError(String(error));
@@ -328,7 +330,9 @@ function App() {
         <WorktreeDialog
           launchingTarget={launchingTarget}
           job={worktreeJob}
-          onLaunch={(target, createWorktree, startEcodex) => void launchWorktree(target, createWorktree, startEcodex)}
+          onLaunch={(target, createWorktree, startEcodex, appServer) =>
+            void launchWorktree(target, createWorktree, startEcodex, appServer)
+          }
           onClose={() => {
             if (!launchingTarget) {
               setWorktreeDialogOpen(false);
@@ -349,11 +353,12 @@ function WorktreeDialog({
 }: {
   launchingTarget: WorktreeName | null;
   job: WorktreeJobSnapshot | null;
-  onLaunch: (target: WorktreeName, createWorktree: boolean, startEcodex: boolean) => void;
+  onLaunch: (target: WorktreeName, createWorktree: boolean, startEcodex: boolean, appServer: boolean) => void;
   onClose: () => void;
 }) {
   const [createWorktree, setCreateWorktree] = React.useState(false);
   const [startEcodex, setStartEcodex] = React.useState(true);
+  const [appServer, setAppServer] = React.useState(true);
   const busy = Boolean(launchingTarget);
 
   return (
@@ -362,7 +367,7 @@ function WorktreeDialog({
         <header className="modal-header">
           <div>
             <h2>选择工作目录</h2>
-            <p>{worktreeLaunchSummary(createWorktree, startEcodex)}</p>
+            <p>{worktreeLaunchSummary(createWorktree, startEcodex, appServer)}</p>
           </div>
           <button className="close-button" onClick={onClose} disabled={busy}>
             关闭
@@ -388,12 +393,34 @@ function WorktreeDialog({
             <span>启动 ecodex</span>
           </label>
         </div>
+        <div className="worktree-mode-options">
+          <label className="worktree-toggle">
+            <input
+              type="radio"
+              name="ecodex-mode"
+              checked={appServer}
+              disabled={busy || !startEcodex}
+              onChange={() => setAppServer(true)}
+            />
+            <span>app-server</span>
+          </label>
+          <label className="worktree-toggle">
+            <input
+              type="radio"
+              name="ecodex-mode"
+              checked={!appServer}
+              disabled={busy || !startEcodex}
+              onChange={() => setAppServer(false)}
+            />
+            <span>direct</span>
+          </label>
+        </div>
         <div className="worktree-options">
           {WORKTREE_OPTIONS.map((target) => (
             <button
               key={target}
               type="button"
-              onClick={() => onLaunch(target, createWorktree, startEcodex)}
+              onClick={() => onLaunch(target, createWorktree, startEcodex, appServer)}
               disabled={busy}
               className={launchingTarget === target ? "launching" : ""}
             >
@@ -424,10 +451,11 @@ function WorktreeProgress({ job }: { job: WorktreeJobSnapshot }) {
   );
 }
 
-function worktreeLaunchSummary(createWorktree: boolean, startEcodex: boolean) {
-  if (createWorktree && startEcodex) return "会先执行 git_tools/add.py，然后在该目录启动 ecodex --yolo";
+function worktreeLaunchSummary(createWorktree: boolean, startEcodex: boolean, appServer: boolean) {
+  const mode = appServer ? "ecodex app-server" : "ecodex --yolo";
+  if (createWorktree && startEcodex) return `会先执行 git_tools/add.py，然后在该目录启动 ${mode}`;
   if (createWorktree) return "只执行 git_tools/add.py 创建 worktree，不启动 ecodex";
-  if (startEcodex) return "直接在已存在的工作目录启动 ecodex --yolo";
+  if (startEcodex) return `直接在已存在的工作目录启动 ${mode}`;
   return "只检查并选择已存在的工作目录，不启动 ecodex";
 }
 

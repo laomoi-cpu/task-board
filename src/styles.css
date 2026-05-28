@@ -555,6 +555,13 @@ button {
   margin: 14px 16px 0;
 }
 
+.worktree-mode-options {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 10px 16px 0;
+}
+
 .worktree-toggle {
   display: inline-flex;
   align-items: center;

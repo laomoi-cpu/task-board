@@ -97,7 +97,7 @@ struct EcodexEnvelope<T> {
     error: Option<Value>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EcodexSession {
     session_id: String,
@@ -108,6 +108,7 @@ struct EcodexSession {
     output_bytes: usize,
     running: bool,
     mode: Option<EcodexMode>,
+    control_addr: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -115,6 +116,7 @@ struct EcodexSession {
 enum EcodexMode {
     Direct,
     Pty,
+    AppServer,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,6 +129,12 @@ struct EcodexDirectRegistry {
 #[serde(rename_all = "camelCase")]
 struct EcodexTail {
     text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EcodexEvents {
+    events: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -156,6 +164,7 @@ struct WorktreeLaunchResult {
     work_dir: String,
     created_worktree: bool,
     started: bool,
+    app_server: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -166,6 +175,7 @@ struct WorktreeJobSnapshot {
     work_dir: String,
     create_worktree: bool,
     start_ecodex: bool,
+    app_server: bool,
     status: WorktreeJobStatus,
     message: String,
     log: Vec<String>,
@@ -248,7 +258,7 @@ fn load_dashboard() -> Result<Dashboard, String> {
 fn get_pane_snapshot(pane_id: String, lines: Option<u16>) -> Result<TerminalSnapshot, String> {
     let line_count = lines.unwrap_or(100).clamp(1, 1000);
     let bytes = usize::from(line_count) * 160;
-    let text = load_ecodex_tail(&pane_id, bytes)?;
+    let text = load_ecodex_snapshot(&pane_id, bytes, usize::from(line_count))?;
     Ok(TerminalSnapshot {
         pane_id,
         text: strip_ansi(&text),
@@ -269,8 +279,16 @@ fn send_pane_text(
         "text": text,
         "enter": enter,
     });
-    let _: Value = ecodex_request(&request)
-        .map_err(|err| format!("failed to send text to ecodex session: {err}"))?;
+    let result = if let Some(session) = find_registry_session(&pane_id) {
+        if let Some(addr) = session.control_addr.as_deref() {
+            ecodex_request_to_addr::<Value>(addr, &request)
+        } else {
+            ecodex_request::<Value>(&request)
+        }
+    } else {
+        ecodex_request::<Value>(&request)
+    };
+    let _: Value = result.map_err(|err| format!("failed to send text to ecodex session: {err}"))?;
     Ok(SendResult { sent: true })
 }
 
@@ -351,6 +369,7 @@ fn start_worktree_launch(
     target: String,
     create_worktree: bool,
     start_ecodex: bool,
+    app_server: bool,
 ) -> Result<WorktreeJobSnapshot, String> {
     validate_worktree_target(&target)?;
 
@@ -362,6 +381,7 @@ fn start_worktree_launch(
         work_dir: work_dir.display().to_string(),
         create_worktree,
         start_ecodex,
+        app_server,
         status: WorktreeJobStatus::Running,
         message: "准备中".to_string(),
         log: Vec::new(),
@@ -380,7 +400,14 @@ fn start_worktree_launch(
 
     let jobs = Arc::clone(&state.worktree_jobs);
     std::thread::spawn(move || {
-        run_worktree_job(jobs, job_id, target, create_worktree, start_ecodex);
+        run_worktree_job(
+            jobs,
+            job_id,
+            target,
+            create_worktree,
+            start_ecodex,
+            app_server,
+        );
     });
 
     Ok(snapshot)
@@ -403,6 +430,7 @@ fn run_worktree_job(
     target: String,
     create_worktree: bool,
     start_ecodex: bool,
+    app_server: bool,
 ) {
     let work_dir = projects_root().join(&target);
     if create_worktree {
@@ -496,7 +524,7 @@ fn run_worktree_job(
 
     if start_ecodex {
         set_worktree_job_message(&jobs, &job_id, "正在启动 ecodex");
-        if let Err(err) = start_ecodex_process(&work_dir) {
+        if let Err(err) = start_ecodex_process(&work_dir, app_server) {
             fail_worktree_job(&jobs, &job_id, err);
             return;
         }
@@ -510,6 +538,7 @@ fn run_worktree_job(
             work_dir: work_dir.display().to_string(),
             created_worktree: create_worktree,
             started: start_ecodex,
+            app_server,
         },
     );
 }
@@ -529,12 +558,13 @@ fn launch_worktree_ecodex(
             work_dir.display()
         ));
     }
-    start_ecodex_process(&work_dir)?;
+    start_ecodex_process(&work_dir, false)?;
     Ok(WorktreeLaunchResult {
         target,
         work_dir: work_dir.display().to_string(),
         created_worktree: create_worktree,
         started: true,
+        app_server: false,
     })
 }
 
@@ -576,7 +606,7 @@ fn run_add_worktree_blocking(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn start_ecodex_process(work_dir: &Path) -> Result<(), String> {
+fn start_ecodex_process(work_dir: &Path, app_server: bool) -> Result<(), String> {
     let ecodex = workspace_path(ECODEX_PATH);
     if !ecodex.exists() {
         return Err(format!(
@@ -585,12 +615,22 @@ fn start_ecodex_process(work_dir: &Path) -> Result<(), String> {
         ));
     }
 
+    let script = if app_server {
+        format!(
+            "Start-Process -FilePath '{}' -ArgumentList @('app-server','--cwd','{}') -WorkingDirectory '{}' -WindowStyle Hidden",
+            powershell_single_quote(&ecodex.display().to_string()),
+            powershell_single_quote(&work_dir.display().to_string()),
+            powershell_single_quote(&work_dir.display().to_string())
+        )
+    } else {
+        format!(
+            "Start-Process -FilePath '{}' -ArgumentList @('--yolo') -WorkingDirectory '{}'",
+            powershell_single_quote(&ecodex.display().to_string()),
+            powershell_single_quote(&work_dir.display().to_string())
+        )
+    };
     let mut command = Command::new("powershell");
-    command.arg("-NoProfile").arg("-Command").arg(format!(
-        "Start-Process -FilePath '{}' -ArgumentList @('--yolo') -WorkingDirectory '{}'",
-        powershell_single_quote(&ecodex.display().to_string()),
-        powershell_single_quote(&work_dir.display().to_string())
-    ));
+    command.arg("-NoProfile").arg("-Command").arg(script);
     command
         .spawn()
         .map_err(|err| format!("failed to start ecodex: {err}"))?;
@@ -724,17 +764,29 @@ fn load_agents() -> Result<Vec<AgentPane>, String> {
     let mut agents = Vec::with_capacity(sessions.len());
     for session in sessions {
         let mode = session.mode.unwrap_or(EcodexMode::Pty);
-        let can_tail = mode == EcodexMode::Pty;
-        let raw_text = if can_tail {
+        let can_tail = mode == EcodexMode::Pty || mode == EcodexMode::AppServer;
+        let app_events = if mode == EcodexMode::AppServer {
+            load_ecodex_events(&session, 80).ok()
+        } else {
+            None
+        };
+        let raw_text = if mode == EcodexMode::Pty {
             load_ecodex_tail(&session.session_id, 8000).ok()
+        } else if let Some(events) = app_events.as_ref() {
+            Some(render_app_server_events(&events.events))
         } else {
             None
         };
         let snapshot_text = raw_text.as_deref().map(strip_ansi);
-        let (status, source) = classify_ecodex_agent(&session, snapshot_text.as_deref());
+        let (status, source) = if mode == EcodexMode::AppServer {
+            classify_app_server_agent(&session, app_events.as_ref())
+        } else {
+            classify_ecodex_agent(&session, snapshot_text.as_deref())
+        };
         let label = match mode {
             EcodexMode::Direct => "direct",
             EcodexMode::Pty => "pty",
+            EcodexMode::AppServer => "app-server",
         };
 
         agents.push(AgentPane {
@@ -753,7 +805,7 @@ fn load_agents() -> Result<Vec<AgentPane>, String> {
             status_source: source,
             last_text: snapshot_text,
             can_tail,
-            can_send: can_tail,
+            can_send: mode == EcodexMode::Pty || mode == EcodexMode::AppServer,
         });
     }
 
@@ -807,12 +859,86 @@ fn load_ecodex_tail(session_id: &str, bytes: usize) -> Result<String, String> {
     Ok(tail.text)
 }
 
+fn load_ecodex_snapshot(
+    session_id: &str,
+    bytes: usize,
+    event_limit: usize,
+) -> Result<String, String> {
+    if let Some(session) = find_registry_session(session_id) {
+        if session.mode == Some(EcodexMode::AppServer) {
+            return load_ecodex_events_text(&session, event_limit.max(20));
+        }
+    }
+    load_ecodex_tail(session_id, bytes)
+}
+
+fn load_ecodex_events_text(session: &EcodexSession, limit: usize) -> Result<String, String> {
+    let events = load_ecodex_events(session, limit)?;
+    Ok(render_app_server_events(&events.events))
+}
+
+fn load_ecodex_events(session: &EcodexSession, limit: usize) -> Result<EcodexEvents, String> {
+    let request = json!({
+        "type": "events",
+        "sessionId": session.session_id,
+        "limit": limit,
+    });
+    if let Some(addr) = session.control_addr.as_deref() {
+        ecodex_request_to_addr(addr, &request)
+    } else {
+        ecodex_request(&request)
+    }
+}
+
+fn find_registry_session(session_id: &str) -> Option<EcodexSession> {
+    load_direct_ecodex_sessions().into_iter().find(|session| {
+        session.session_id == session_id || session.aliases.iter().any(|alias| alias == session_id)
+    })
+}
+
+fn render_app_server_events(events: &[Value]) -> String {
+    events
+        .iter()
+        .map(render_app_server_event)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_app_server_event(event: &Value) -> String {
+    let event_type = event
+        .get("type")
+        .or_else(|| event.get("method"))
+        .and_then(Value::as_str)
+        .unwrap_or("event");
+    let text = event
+        .get("text")
+        .or_else(|| event.get("message"))
+        .or_else(|| event.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if text.is_empty() {
+        format!(
+            "[{event_type}] {}",
+            serde_json::to_string(event).unwrap_or_else(|_| "{}".to_string())
+        )
+    } else {
+        format!("[{event_type}] {text}")
+    }
+}
+
 fn ecodex_request<T>(request_body: &Value) -> Result<T, String>
 where
     T: for<'de> Deserialize<'de>,
 {
-    let mut stream = TcpStream::connect((ECODEX_HOST, ECODEX_PORT))
-        .map_err(|err| format!("failed to connect ecodex at {ECODEX_HOST}:{ECODEX_PORT}: {err}"))?;
+    ecodex_request_to_addr(&format!("{ECODEX_HOST}:{ECODEX_PORT}"), request_body)
+}
+
+fn ecodex_request_to_addr<T>(addr: &str, request_body: &Value) -> Result<T, String>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let mut stream = TcpStream::connect(addr)
+        .map_err(|err| format!("failed to connect ecodex at {addr}: {err}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(4)))
         .map_err(|err| format!("failed to set read timeout: {err}"))?;
@@ -944,6 +1070,55 @@ fn classify_ecodex_agent(session: &EcodexSession, text: Option<&str>) -> (AgentS
     }
 
     (AgentStatus::IdleOrDone, "ecodex running idle".to_string())
+}
+
+fn classify_app_server_agent(
+    session: &EcodexSession,
+    events: Option<&EcodexEvents>,
+) -> (AgentStatus, String) {
+    if !session.running {
+        return (
+            AgentStatus::IdleOrDone,
+            "ecodex app-server exited".to_string(),
+        );
+    }
+    let Some(events) = events else {
+        return (
+            AgentStatus::Unknown,
+            "ecodex app-server events unavailable".to_string(),
+        );
+    };
+    for event in events.events.iter().rev() {
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(
+            event_type,
+            "turn_aborted" | "task_complete" | "agent_reasoning_done" | "agent_message"
+        ) {
+            return (
+                AgentStatus::IdleOrDone,
+                "ecodex app-server event".to_string(),
+            );
+        }
+        if matches!(
+            event_type,
+            "task_started" | "agent_reasoning" | "agent_reasoning_delta" | "agent_message_delta"
+        ) {
+            return (AgentStatus::Working, "ecodex app-server event".to_string());
+        }
+        let text = event
+            .get("text")
+            .or_else(|| event.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if text.contains("approval") || text.contains("confirm") {
+            return (AgentStatus::Approval, "ecodex app-server event".to_string());
+        }
+    }
+    (
+        AgentStatus::IdleOrDone,
+        "ecodex app-server idle".to_string(),
+    )
 }
 
 fn valid_codex_session_id(value: &str) -> bool {
