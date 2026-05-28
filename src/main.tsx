@@ -92,7 +92,7 @@ type LaunchWorktreeResult = {
   started: boolean;
 };
 
-const REFRESH_MS = 5000;
+const REFRESH_MS = 30_000;
 const WORKTREE_OPTIONS: WorktreeName[] = ["mgame3", "mgame4", "mgame5", "mgame6"];
 const IN_PROGRESS = "进行中";
 const REVIEW_STATUSES = new Set(["待审核", "待合并", "计划待确认", "待确认", "待 review", "待Review"]);
