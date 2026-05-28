@@ -109,6 +109,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
         .route("/api/workers/:id/events", get(worker_events))
         .route("/api/workers/:id/send", post(send_worker_message))
+        .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
         .route("/api/workers/:id/assign-task", post(assign_task))
         .layer(CorsLayer::permissive())
         .with_state(state);
@@ -245,6 +246,14 @@ async fn send_worker_message(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.workers.send(&id, input.text).await?;
     Ok(Json(json!({ "ok": true, "data": { "sent": true } })))
+}
+
+async fn open_worker_cmd(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let result = state.workers.open_cmd(&id).await?;
+    Ok(Json(json!({ "ok": true, "data": result })))
 }
 
 async fn assign_task(

@@ -2,9 +2,9 @@ use crate::{
     codex::CodexAppServer,
     task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore},
 };
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::Path, path::PathBuf, process::Command, sync::Arc};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -43,6 +43,13 @@ pub struct AssignTaskResult {
     pub task_id: i64,
     pub worker_id: String,
     pub sent: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCmdResult {
+    pub session_id: String,
+    pub work_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +151,26 @@ impl WorkerManager {
             .cloned()
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
         worker.codex.send_user_message(text)
+    }
+
+    pub async fn open_cmd(&self, id: &str) -> Result<OpenCmdResult> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        let session_id = worker
+            .codex
+            .session_id()
+            .ok_or_else(|| anyhow!("worker {id} does not have a Codex session id yet"))?;
+        let work_dir = PathBuf::from(worker.codex.cwd());
+        open_codex_resume_cmd(&work_dir, &session_id)?;
+        Ok(OpenCmdResult {
+            session_id,
+            work_dir: work_dir.display().to_string(),
+        })
     }
 
     pub async fn assign_task(
@@ -278,4 +305,55 @@ fn short_id(value: &str) -> String {
     } else {
         value[value.len() - 8..].to_string()
     }
+}
+
+fn open_codex_resume_cmd(work_dir: &Path, session_id: &str) -> Result<()> {
+    if !work_dir.is_dir() {
+        return Err(anyhow!("workDir does not exist: {}", work_dir.display()));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+
+        Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/k")
+            .arg("codex")
+            .arg("--yolo")
+            .arg("resume")
+            .arg(session_id)
+            .current_dir(work_dir)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "failed to open cmd for codex session {session_id} in {}",
+                    work_dir.display()
+                )
+            })?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        Command::new("sh")
+            .arg("-lc")
+            .arg(format!("codex --yolo resume {}", shell_escape(session_id)))
+            .current_dir(work_dir)
+            .spawn()
+            .with_context(|| {
+                format!(
+                    "failed to open shell for codex session {session_id} in {}",
+                    work_dir.display()
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn shell_escape(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }

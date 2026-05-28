@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
   Bot,
@@ -9,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  SquareTerminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -91,6 +93,23 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+async function openCodexResumeCmd(worker: Worker) {
+  if (!worker.sessionId) throw new Error("worker has no Codex session id yet");
+  const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  if (tauriWindow.__TAURI_INTERNALS__) {
+    try {
+      await invoke("open_codex_resume_cmd", {
+        workDir: worker.workDir,
+        sessionId: worker.sessionId,
+      });
+      return;
+    } catch (err) {
+      console.warn("Tauri open cmd failed, falling back to backend", err);
+    }
+  }
+  await api(`/workers/${worker.id}/open-cmd`, { method: "POST" });
 }
 
 function requestTimeoutMs(path: string, init?: RequestInit) {
@@ -464,11 +483,34 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function openCmd() {
+    if (!worker.sessionId) return;
+    setBusy(true);
+    try {
+      await openCodexResumeCmd(worker);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Modal
       title={worker.name}
       subtitle={`${workerStatusLabel(worker.status)} · ${worker.sessionId || `pid ${worker.pid}`} · ${worker.workDir}`}
       onClose={onClose}
+      actions={
+        <button
+          className="icon-button small-icon"
+          onClick={() => void openCmd()}
+          disabled={busy || !worker.sessionId}
+          title={worker.sessionId ? "在 cmd 中 resume 这个 Codex session" : "等待 session id"}
+        >
+          <SquareTerminal size={16} />
+        </button>
+      }
       wide
     >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
@@ -508,12 +550,14 @@ function Modal({
   subtitle,
   children,
   onClose,
+  actions,
   wide = false,
 }: {
   title: string;
   subtitle: string;
   children: React.ReactNode;
   onClose: () => void;
+  actions?: React.ReactNode;
   wide?: boolean;
 }) {
   return (
@@ -524,9 +568,12 @@ function Modal({
             <h2>{title}</h2>
             <p>{subtitle}</p>
           </div>
-          <button className="icon-button small-icon" onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div className="modal-actions">
+            {actions}
+            <button className="icon-button small-icon" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </header>
         <div className="modal-body">{children}</div>
       </section>

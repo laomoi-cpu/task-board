@@ -439,6 +439,12 @@ button:disabled {
   white-space: nowrap;
 }
 
+.modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .modal-body {
   min-height: 0;
   overflow: auto;

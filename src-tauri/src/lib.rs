@@ -2043,6 +2043,54 @@ fn start_task_board_backend() -> Option<BackendProcess> {
     }
 }
 
+#[tauri::command]
+fn open_codex_resume_cmd(work_dir: String, session_id: String) -> Result<(), String> {
+    let work_dir = PathBuf::from(work_dir);
+    if !work_dir.is_dir() {
+        return Err(format!("workDir does not exist: {}", work_dir.display()));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+
+        Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/k")
+            .arg("codex")
+            .arg("--yolo")
+            .arg("resume")
+            .arg(&session_id)
+            .current_dir(&work_dir)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map_err(|err| {
+                format!(
+                    "failed to open cmd for codex session {session_id} in {}: {err}",
+                    work_dir.display()
+                )
+            })?;
+    }
+
+    #[cfg(not(windows))]
+    {
+        Command::new("sh")
+            .arg("-lc")
+            .arg(format!("codex --yolo resume '{}'", session_id.replace('\'', "'\\''")))
+            .current_dir(&work_dir)
+            .spawn()
+            .map_err(|err| {
+                format!(
+                    "failed to open shell for codex session {session_id} in {}: {err}",
+                    work_dir.display()
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2064,6 +2112,7 @@ pub fn run() {
             get_codex_appserver_lab,
             send_codex_appserver_lab_message,
             stop_codex_appserver_lab,
+            open_codex_resume_cmd,
             launch_worktree_ecodex,
             start_worktree_launch,
             get_worktree_launch_job
