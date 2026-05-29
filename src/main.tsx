@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   AlertTriangle,
   Bot,
@@ -1463,38 +1465,46 @@ function renderEventText(text: string) {
         </pre>
       );
     }
-    return <React.Fragment key={`text-${index}`}>{renderInlineCode(part.text)}</React.Fragment>;
+    return (
+      <div className="event-markdown" key={`text-${index}`}>
+        <ReactMarkdown components={EVENT_MARKDOWN_COMPONENTS} remarkPlugins={[remarkGfm]}>
+          {part.text}
+        </ReactMarkdown>
+      </div>
+    );
   });
 }
 
-function renderInlineCode(text: string) {
-  const parts: React.ReactNode[] = [];
-  const inlineCode = /`([^`\n]+)`/g;
-  let lastIndex = 0;
-  for (const match of text.matchAll(inlineCode)) {
-    if (match.index > lastIndex) {
-      parts.push(
-        <span className="event-text-fragment" key={`text-${lastIndex}`}>
-          {text.slice(lastIndex, match.index)}
-        </span>,
-      );
-    }
-    parts.push(
-      <code className="event-inline-code" key={`code-${match.index}`}>
-        {match[1]}
-      </code>,
+const EVENT_MARKDOWN_COMPONENTS: Components = {
+  p({ children }) {
+    return <p className="event-md-p">{children}</p>;
+  },
+  strong({ children }) {
+    return <strong className="event-md-strong">{children}</strong>;
+  },
+  ol({ children }) {
+    return <ol className="event-md-list event-md-ol">{children}</ol>;
+  },
+  ul({ children }) {
+    return <ul className="event-md-list event-md-ul">{children}</ul>;
+  },
+  li({ children }) {
+    return <li className="event-md-li">{children}</li>;
+  },
+  a({ href, children }) {
+    return (
+      <a className="event-md-link" href={href} title={href} onClick={(event) => event.preventDefault()}>
+        {children}
+      </a>
     );
-    lastIndex = match.index + match[0].length;
-  }
-  if (lastIndex < text.length) {
-    parts.push(
-      <span className="event-text-fragment" key={`text-${lastIndex}`}>
-        {text.slice(lastIndex)}
-      </span>,
-    );
-  }
-  return parts.length ? parts : text;
-}
+  },
+  code({ children }) {
+    return <code className="event-inline-code">{children}</code>;
+  },
+  blockquote({ children }) {
+    return <blockquote className="event-md-quote">{children}</blockquote>;
+  },
+};
 
 function parseFencedBlocks(text: string): EventTextPart[] {
   const parts: EventTextPart[] = [];
