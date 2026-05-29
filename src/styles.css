@@ -474,30 +474,6 @@ button:disabled {
   font-size: 13px;
 }
 
-.worker-name-editor {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  margin: 10px 0 12px;
-}
-
-.worker-name-editor span {
-  color: #647386;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.worker-name-editor input {
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid #cfd8e3;
-  border-radius: 8px;
-  background: #ffffff;
-  color: #17202a;
-}
-
 .worker-empty {
   place-items: center;
   justify-content: center;
@@ -568,6 +544,33 @@ button:disabled {
 .modal-header h2 {
   margin: 0;
   font-size: 18px;
+}
+
+.modal-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.title-icon-button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #647386;
+}
+
+.title-icon-button:hover,
+.title-icon-button:focus-visible {
+  border-color: #cbd7e6;
+  background: #eef4fb;
+  color: #17202a;
+  outline: none;
 }
 
 .modal-header p {
