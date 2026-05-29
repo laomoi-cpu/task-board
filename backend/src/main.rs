@@ -43,6 +43,7 @@ struct AppState {
     tasks: Arc<TaskStore>,
     workers: WorkerManager,
     assignment_jobs: AssignmentJobs,
+    worker_creation_jobs: WorkerCreationJobs,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,6 +64,11 @@ struct AssignmentJobs {
     jobs: Arc<RwLock<HashMap<String, AssignmentJobSnapshot>>>,
 }
 
+#[derive(Clone, Default)]
+struct WorkerCreationJobs {
+    jobs: Arc<RwLock<HashMap<String, WorkerCreationJobSnapshot>>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StartAssignmentJobRequest {
@@ -73,6 +79,18 @@ struct StartAssignmentJobRequest {
     create_worktree: bool,
     #[serde(default)]
     clear_context: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartWorkerCreationJobRequest {
+    name: Option<String>,
+    work_dir: String,
+    session_id: Option<String>,
+    session_path: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    create_worktree: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +105,19 @@ struct AssignmentJobSnapshot {
     message: String,
     log: Vec<String>,
     result: Option<workers::AssignTaskResult>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerCreationJobSnapshot {
+    job_id: String,
+    target: Option<String>,
+    create_worktree: bool,
+    status: AssignmentJobStatus,
+    message: String,
+    log: Vec<String>,
+    result: Option<workers::WorkerSnapshot>,
     error: Option<String>,
 }
 
@@ -158,6 +189,7 @@ async fn main() -> Result<()> {
         tasks: Arc::clone(&tasks),
         workers: WorkerManager::open(data_dir.join("workers.db"), tasks).await?,
         assignment_jobs: AssignmentJobs::default(),
+        worker_creation_jobs: WorkerCreationJobs::default(),
     };
 
     let app = Router::new()
@@ -172,6 +204,11 @@ async fn main() -> Result<()> {
         .route("/api/tasks/:id/transfer", post(transfer_task))
         .route("/api/assignment-jobs", post(start_assignment_job))
         .route("/api/assignment-jobs/:id", get(get_assignment_job))
+        .route("/api/worker-creation-jobs", post(start_worker_creation_job))
+        .route(
+            "/api/worker-creation-jobs/:id",
+            get(get_worker_creation_job),
+        )
         .route("/api/codex-sessions", get(list_codex_sessions))
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
@@ -399,6 +436,59 @@ async fn get_assignment_job(
     Ok(Json(json!({ "ok": true, "data": snapshot })))
 }
 
+async fn start_worker_creation_job(
+    State(state): State<AppState>,
+    Json(input): Json<StartWorkerCreationJobRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if input.work_dir.trim().is_empty() {
+        return Err(ApiError::bad_request("workDir is required"));
+    }
+    let target = if input.create_worktree {
+        Some(worktree_target_name(Path::new(&input.work_dir))?)
+    } else {
+        None
+    };
+    let snapshot = WorkerCreationJobSnapshot {
+        job_id: Uuid::new_v4().to_string(),
+        target,
+        create_worktree: input.create_worktree,
+        status: AssignmentJobStatus::Running,
+        message: "Queued".to_string(),
+        log: Vec::new(),
+        result: None,
+        error: None,
+    };
+    state
+        .worker_creation_jobs
+        .jobs
+        .write()
+        .await
+        .insert(snapshot.job_id.clone(), snapshot.clone());
+
+    let state_for_job = state.clone();
+    let job_id = snapshot.job_id.clone();
+    tokio::spawn(async move {
+        run_worker_creation_job(state_for_job, job_id, input).await;
+    });
+
+    Ok(Json(json!({ "ok": true, "data": snapshot })))
+}
+
+async fn get_worker_creation_job(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let snapshot = state
+        .worker_creation_jobs
+        .jobs
+        .read()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("worker creation job {id} not found")))?;
+    Ok(Json(json!({ "ok": true, "data": snapshot })))
+}
+
 async fn list_codex_sessions(
     Query(query): Query<SessionQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
@@ -546,6 +636,7 @@ async fn run_assignment_job_inner(
     job_id: &str,
     input: StartAssignmentJobRequest,
 ) -> Result<()> {
+    let progress = JobProgress::Assignment(state.assignment_jobs.clone());
     if input.create_worktree {
         set_assignment_job_message(&state.assignment_jobs, job_id, "Stopping worker").await;
         state
@@ -560,8 +651,7 @@ async fn run_assignment_job_inner(
             .get(&input.worker_id)
             .await
             .ok_or_else(|| anyhow!("worker {} not found", input.worker_id))?;
-        recreate_worker_worktree(&state.assignment_jobs, job_id, Path::new(&worker.work_dir))
-            .await?;
+        recreate_worker_worktree(&progress, job_id, Path::new(&worker.work_dir)).await?;
 
         set_assignment_job_message(&state.assignment_jobs, job_id, "Restarting worker").await;
         state
@@ -589,11 +679,46 @@ async fn run_assignment_job_inner(
     Ok(())
 }
 
-async fn recreate_worker_worktree(
-    jobs: &AssignmentJobs,
+async fn run_worker_creation_job(
+    state: AppState,
+    job_id: String,
+    input: StartWorkerCreationJobRequest,
+) {
+    let result = run_worker_creation_job_inner(&state, &job_id, input).await;
+    if let Err(err) = result {
+        fail_worker_creation_job(&state.worker_creation_jobs, &job_id, err.to_string()).await;
+    }
+}
+
+async fn run_worker_creation_job_inner(
+    state: &AppState,
     job_id: &str,
-    work_dir: &Path,
+    mut input: StartWorkerCreationJobRequest,
 ) -> Result<()> {
+    let progress = JobProgress::WorkerCreation(state.worker_creation_jobs.clone());
+    if input.create_worktree {
+        recreate_worker_worktree(&progress, job_id, Path::new(&input.work_dir)).await?;
+        input.session_id = None;
+        input.session_path = None;
+    }
+
+    set_worker_creation_job_message(&state.worker_creation_jobs, job_id, "Starting worker").await;
+    let worker = state
+        .workers
+        .create(CreateWorkerRequest {
+            name: input.name,
+            work_dir: input.work_dir,
+            session_id: input.session_id,
+            session_path: input.session_path,
+            model: input.model,
+            effort: input.effort,
+        })
+        .await?;
+    complete_worker_creation_job(&state.worker_creation_jobs, job_id, worker).await;
+    Ok(())
+}
+
+async fn recreate_worker_worktree(jobs: &JobProgress, job_id: &str, work_dir: &Path) -> Result<()> {
     let target = ensure_safe_worktree_target(work_dir)?;
     let repo = projects_root().join("mgame");
     let branch_name = format!("{WORKTREE_BRANCH_PREFIX}{}", target.name);
@@ -611,7 +736,7 @@ async fn recreate_worker_worktree(
     let registered = worktree_is_registered(&worktrees, &target.path);
 
     if registered {
-        set_assignment_job_message(jobs, job_id, "Resetting registered worktree").await;
+        set_job_message(jobs, job_id, "Resetting registered worktree").await;
         run_git(jobs, job_id, &target.path, &["reset", "--hard"]).await?;
         run_git(jobs, job_id, &target.path, &["clean", "-fdx"]).await?;
         run_git(
@@ -625,11 +750,10 @@ async fn recreate_worker_worktree(
         run_git(jobs, job_id, &target.path, &["clean", "-fdx"]).await?;
     } else {
         if target.path.exists() {
-            set_assignment_job_message(jobs, job_id, "Emptying unregistered worktree directory")
-                .await;
+            set_job_message(jobs, job_id, "Emptying unregistered worktree directory").await;
             empty_directory(&target.path)?;
         }
-        set_assignment_job_message(jobs, job_id, "Creating worktree from local master").await;
+        set_job_message(jobs, job_id, "Creating worktree from local master").await;
         run_git(jobs, job_id, &repo, &["worktree", "prune"]).await?;
         let target_arg = target.path.display().to_string();
         run_git(
@@ -641,7 +765,7 @@ async fn recreate_worker_worktree(
         .await?;
     }
 
-    set_assignment_job_message(jobs, job_id, "Worktree ready").await;
+    set_job_message(jobs, job_id, "Worktree ready").await;
     Ok(())
 }
 
@@ -755,8 +879,14 @@ fn empty_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn run_git(jobs: &AssignmentJobs, job_id: &str, repo: &Path, args: &[&str]) -> Result<()> {
-    append_assignment_job_log(
+#[derive(Clone)]
+enum JobProgress {
+    Assignment(AssignmentJobs),
+    WorkerCreation(WorkerCreationJobs),
+}
+
+async fn run_git(jobs: &JobProgress, job_id: &str, repo: &Path, args: &[&str]) -> Result<()> {
+    append_job_log(
         jobs,
         job_id,
         format!("+ git -C {} {}", repo.display(), args.join(" ")),
@@ -817,13 +947,31 @@ async fn git_output(repo: &Path, args: &[&str]) -> Result<String> {
 }
 
 async fn read_process_lines(
-    jobs: AssignmentJobs,
+    jobs: JobProgress,
     job_id: String,
     stream: impl tokio::io::AsyncRead + Unpin + Send + 'static,
 ) {
     let mut lines = BufReader::new(stream).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        append_assignment_job_log(&jobs, &job_id, line).await;
+        append_job_log(&jobs, &job_id, line).await;
+    }
+}
+
+async fn set_job_message(jobs: &JobProgress, job_id: &str, message: impl Into<String>) {
+    match jobs {
+        JobProgress::Assignment(jobs) => set_assignment_job_message(jobs, job_id, message).await,
+        JobProgress::WorkerCreation(jobs) => {
+            set_worker_creation_job_message(jobs, job_id, message).await
+        }
+    }
+}
+
+async fn append_job_log(jobs: &JobProgress, job_id: &str, line: impl Into<String>) {
+    match jobs {
+        JobProgress::Assignment(jobs) => append_assignment_job_log(jobs, job_id, line).await,
+        JobProgress::WorkerCreation(jobs) => {
+            append_worker_creation_job_log(jobs, job_id, line).await
+        }
     }
 }
 
@@ -849,6 +997,32 @@ async fn append_assignment_job_log(jobs: &AssignmentJobs, job_id: &str, line: im
     }
 }
 
+async fn set_worker_creation_job_message(
+    jobs: &WorkerCreationJobs,
+    job_id: &str,
+    message: impl Into<String>,
+) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.message = message.into();
+    }
+}
+
+async fn append_worker_creation_job_log(
+    jobs: &WorkerCreationJobs,
+    job_id: &str,
+    line: impl Into<String>,
+) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.log.push(line.into());
+        if job.log.len() > 400 {
+            let remove_count = job.log.len() - 400;
+            job.log.drain(0..remove_count);
+        }
+    }
+}
+
 async fn complete_assignment_job(
     jobs: &AssignmentJobs,
     job_id: &str,
@@ -863,6 +1037,29 @@ async fn complete_assignment_job(
 }
 
 async fn fail_assignment_job(jobs: &AssignmentJobs, job_id: &str, error: String) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.status = AssignmentJobStatus::Failed;
+        job.message = "Failed".to_string();
+        job.error = Some(error.clone());
+        job.log.push(format!("ERROR: {error}"));
+    }
+}
+
+async fn complete_worker_creation_job(
+    jobs: &WorkerCreationJobs,
+    job_id: &str,
+    result: workers::WorkerSnapshot,
+) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.status = AssignmentJobStatus::Succeeded;
+        job.message = "Completed".to_string();
+        job.result = Some(result);
+    }
+}
+
+async fn fail_worker_creation_job(jobs: &WorkerCreationJobs, job_id: &str, error: String) {
     let mut jobs = jobs.jobs.write().await;
     if let Some(job) = jobs.get_mut(job_id) {
         job.status = AssignmentJobStatus::Failed;

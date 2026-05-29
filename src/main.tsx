@@ -102,6 +102,19 @@ type AssignmentJob = {
   error?: string | null;
 };
 
+type WorkerCreationJob = {
+  jobId: string;
+  target?: string | null;
+  createWorktree: boolean;
+  status: AssignmentJobStatus;
+  message: string;
+  log: string[];
+  result?: Worker | null;
+  error?: string | null;
+};
+
+type ProgressJob = Pick<AssignmentJob, "jobId" | "target" | "createWorktree" | "status" | "message" | "log" | "error">;
+
 type CodexSession = {
   sessionId: string;
   cwd: string;
@@ -651,7 +664,7 @@ function TaskDialog({
   );
 }
 
-function AssignmentProgressDialog({ job, onClose }: { job: AssignmentJob; onClose: () => void }) {
+function AssignmentProgressDialog({ job, onClose }: { job: ProgressJob; onClose: () => void }) {
   const running = job.status === "running";
   return (
     <Modal
@@ -773,7 +786,7 @@ function TaskNextStepDialog({
         </label>
       </div>
       <DialogActions>
-        <button onClick={onClose}>取消</button>
+        <button onClick={onClose} disabled={saving}>取消</button>
         <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
           关闭任务
         </button>
@@ -790,11 +803,13 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const [workDir, setWorkDir] = React.useState(DEFAULT_WORK_DIR);
   const [model, setModel] = React.useState(DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(DEFAULT_CODEX_EFFORT);
+  const [createWorktree, setCreateWorktree] = React.useState(false);
   const [sessions, setSessions] = React.useState<CodexSession[]>([]);
   const [sessionId, setSessionId] = React.useState("");
   const [loadingSessions, setLoadingSessions] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [creationJob, setCreationJob] = React.useState<WorkerCreationJob | null>(null);
 
   const loadSessions = React.useCallback(async () => {
     setLoadingSessions(true);
@@ -813,9 +828,57 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
     void loadSessions();
   }, [loadSessions]);
 
+  React.useEffect(() => {
+    if (createWorktree) setSessionId("");
+  }, [createWorktree]);
+
+  React.useEffect(() => {
+    if (!creationJob || creationJob.status !== "running") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await api<WorkerCreationJob>(`/worker-creation-jobs/${creationJob.jobId}`);
+        if (cancelled) return;
+        setCreationJob(next);
+        if (next.status !== "running") {
+          setSaving(false);
+          if (next.status === "succeeded") onDone();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSaving(false);
+          setError(String(err));
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [creationJob?.jobId, creationJob?.status, onDone]);
+
   async function submit() {
     setSaving(true);
     try {
+      if (createWorktree) {
+        const job = await api<WorkerCreationJob>("/worker-creation-jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            name: name || null,
+            workDir,
+            model,
+            effort,
+            sessionId: null,
+            sessionPath: null,
+            createWorktree,
+          }),
+        });
+        setCreationJob(job);
+        setError("");
+        return;
+      }
       await api<Worker>("/workers", {
         method: "POST",
         body: JSON.stringify({
@@ -837,7 +900,12 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   }
 
   return (
-    <Modal title="添加 worker" subtitle="选择工作目录和已有 Codex session，或创建新 session" onClose={onClose}>
+    <>
+    <Modal
+      title="添加 worker"
+      subtitle="选择工作目录和已有 Codex session，或创建新 session"
+      onClose={creationJob?.status === "running" ? () => {} : onClose}
+    >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="form-grid">
         <label>
@@ -868,9 +936,18 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
             ))}
           </select>
         </label>
+        <label className="inline-check">
+          <input
+            type="checkbox"
+            checked={createWorktree}
+            onChange={(event) => setCreateWorktree(event.target.checked)}
+            disabled={saving}
+          />
+          <span>同时创建新 worktree</span>
+        </label>
         <div className="session-list">
           <label className="session-option">
-            <input type="radio" checked={!sessionId} onChange={() => setSessionId("")} />
+            <input type="radio" checked={!sessionId} onChange={() => setSessionId("")} disabled={createWorktree} />
             <span>新 session</span>
           </label>
           {sessions.map((session) => (
@@ -879,6 +956,7 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
                 type="radio"
                 checked={sessionId === session.sessionId}
                 onChange={() => setSessionId(session.sessionId)}
+                disabled={createWorktree}
               />
               <span>{session.summary || session.sessionId}</span>
               <small>
@@ -896,6 +974,16 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
         </button>
       </DialogActions>
     </Modal>
+    {creationJob ? (
+      <AssignmentProgressDialog
+        job={creationJob}
+        onClose={() => {
+          if (creationJob.status === "succeeded") onClose();
+          else setCreationJob(null);
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 
