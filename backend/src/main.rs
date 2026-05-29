@@ -21,7 +21,7 @@ use std::{
     process::Stdio,
     sync::Arc,
 };
-use task_store::{TaskCreate, TaskPatch, TaskStore};
+use task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -57,6 +57,12 @@ struct Health {
 #[serde(rename_all = "camelCase")]
 struct SessionQuery {
     work_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionEventsQuery {
+    limit: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -201,7 +207,9 @@ async fn main() -> Result<()> {
             get(get_task).patch(update_task).delete(delete_task),
         )
         .route("/api/tasks/:id/worker-events", get(task_worker_events))
+        .route("/api/tasks/:id/session-events", get(task_session_events))
         .route("/api/tasks/:id/transfer", post(transfer_task))
+        .route("/api/tasks/:id/merge", post(merge_task))
         .route("/api/assignment-jobs", post(start_assignment_job))
         .route("/api/assignment-jobs/:id", get(get_assignment_job))
         .route("/api/worker-creation-jobs", post(start_worker_creation_job))
@@ -249,7 +257,7 @@ async fn task_api() -> Json<serde_json::Value> {
         "ok": true,
         "data": {
             "baseUrl": base_url,
-            "statuses": ["草稿", "头脑风暴中", "待领取", "进行中", "review中", "计划待确认", "待合并", "已完成"],
+            "statuses": ["草稿", "头脑风暴中", "待领取", "进行中", "review中", "计划待确认", "待合并", "已合并", "已完成"],
             "rules": [
                 "Worker 可以创建、更新、删除任务。",
                 "Worker 不要把任务设为 已完成；该状态需要 userConfirmedCompleted=true，只给用户确认后使用。",
@@ -361,6 +369,26 @@ async fn task_worker_events(
     })))
 }
 
+async fn task_session_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Query(query): Query<SessionEventsQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let task = state
+        .tasks
+        .get(id)?
+        .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
+    let events = if let Some(session_id) = task.session_id.as_deref() {
+        sessions::read_session_events(session_id, query.limit.unwrap_or(5))?
+    } else {
+        Vec::new()
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "data": events,
+    })))
+}
+
 async fn transfer_task(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -368,6 +396,45 @@ async fn transfer_task(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let result = state.workers.transfer_task(id, input).await?;
     Ok(Json(json!({ "ok": true, "data": result })))
+}
+
+async fn merge_task(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let task = state
+        .tasks
+        .get(id)?
+        .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
+    let worker_id = task
+        .worker_id
+        .clone()
+        .ok_or_else(|| ApiError::bad_request(format!("task {id} has no worker")))?;
+    let worker = state
+        .workers
+        .get(&worker_id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("worker {worker_id} not found")))?;
+    let merge_log = merge_worker_to_master(id, Path::new(&worker.work_dir)).await?;
+    let mut detail = task.detail.clone().unwrap_or_default();
+    if !detail.trim().is_empty() {
+        detail.push_str("\n\n");
+    }
+    detail.push_str("合并记录:\n");
+    detail.push_str(&merge_log);
+    let merged = state
+        .tasks
+        .update(
+            id,
+            TaskPatch {
+                status: Some(TaskStatus::Merged),
+                detail: Some(Some(detail)),
+                ..TaskPatch::default()
+            },
+        )?
+        .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
+    state.workers.refresh_task_membership(id).await?;
+    Ok(Json(json!({ "ok": true, "data": merged })))
 }
 
 async fn start_assignment_job(
@@ -769,6 +836,66 @@ async fn recreate_worker_worktree(jobs: &JobProgress, job_id: &str, work_dir: &P
     Ok(())
 }
 
+async fn merge_worker_to_master(task_id: i64, work_dir: &Path) -> Result<String> {
+    let source = strip_windows_extended_prefix(
+        &work_dir
+            .canonicalize()
+            .unwrap_or_else(|_| work_dir.to_path_buf()),
+    );
+    if !source.is_dir() {
+        return Err(anyhow!(
+            "worker workDir does not exist: {}",
+            source.display()
+        ));
+    }
+    let repo = projects_root().join("mgame");
+    let mut log = Vec::new();
+
+    let source_branch = git_capture(&source, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+    let source_branch = source_branch.trim().to_string();
+    let source_commit = git_capture(&source, &["rev-parse", "HEAD"]).await?;
+    let source_commit = source_commit.trim().to_string();
+    let dirty = git_capture(&source, &["status", "--porcelain"]).await?;
+    if !dirty.trim().is_empty() {
+        return Err(anyhow!(
+            "worker worktree has uncommitted changes; commit or discard them before merge:\n{}",
+            dirty.trim()
+        ));
+    }
+    let main_dirty = git_capture(&repo, &["status", "--porcelain"]).await?;
+    if !main_dirty.trim().is_empty() {
+        return Err(anyhow!(
+            "master repo has uncommitted changes; commit or discard them before merge:\n{}",
+            main_dirty.trim()
+        ));
+    }
+
+    log.push(format!("source worktree: {}", source.display()));
+    log.push(format!("source branch: {source_branch}"));
+    log.push(format!("source commit: {source_commit}"));
+    log.push(git_capture(&repo, &["rev-parse", "--verify", "master^{commit}"]).await?);
+    log.push(git_capture(&repo, &["switch", "master"]).await?);
+    log.push(
+        git_capture(
+            &repo,
+            &[
+                "merge",
+                "--no-ff",
+                &source_commit,
+                "-m",
+                &format!("Merge TASK-{task_id} from {source_branch}"),
+            ],
+        )
+        .await?,
+    );
+    Ok(log
+        .into_iter()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
 #[derive(Debug)]
 struct SafeWorktreeTarget {
     path: PathBuf,
@@ -944,6 +1071,29 @@ async fn git_output(repo: &Path, args: &[&str]) -> Result<String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+async fn git_capture(repo: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("failed to run git {}", args.join(" ")))?;
+    let mut text = String::new();
+    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(anyhow!(
+            "git -C {} {} exited with {}:\n{}",
+            repo.display(),
+            args.join(" "),
+            output.status,
+            text.trim()
+        ));
+    }
+    Ok(text)
 }
 
 async fn read_process_lines(

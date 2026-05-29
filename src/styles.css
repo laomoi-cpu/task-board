@@ -641,6 +641,69 @@ button:disabled {
   margin-top: 16px;
 }
 
+.dialog-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal-action-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.danger-icon {
+  border-color: #fecdd3 !important;
+  color: #b91c1c !important;
+}
+
+.task-session-box {
+  display: grid;
+  gap: 8px;
+}
+
+.task-session-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.task-session-header strong {
+  color: #334155;
+  font-size: 13px;
+}
+
+.task-session-header button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+
+.task-session-messages {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid #2b2b2b;
+  border-radius: 8px;
+  background: #0c0c0c;
+  color: #cccccc;
+  font-family: var(--mono-font);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.task-session-messages.full {
+  max-height: calc(100vh - 220px);
+  min-height: 520px;
+}
+
+.task-session-messages .event-line {
+  grid-template-columns: 104px minmax(0, 1fr);
+  padding: 6px 10px;
+}
+
 .worker-status-pill {
   display: inline-flex;
   align-items: center;

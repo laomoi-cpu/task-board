@@ -20,6 +20,8 @@ pub enum TaskStatus {
     PlanReview,
     #[serde(rename = "待合并")]
     Review,
+    #[serde(rename = "已合并")]
+    Merged,
     #[serde(rename = "已完成")]
     Completed,
 }
@@ -34,6 +36,7 @@ impl TaskStatus {
             TaskStatus::ReviewInProgress => "review中",
             TaskStatus::PlanReview => "计划待确认",
             TaskStatus::Review => "待合并",
+            TaskStatus::Merged => "已合并",
             TaskStatus::Completed => "已完成",
         }
     }
@@ -47,6 +50,7 @@ impl TaskStatus {
             "review中" => Ok(TaskStatus::ReviewInProgress),
             "计划待确认" => Ok(TaskStatus::PlanReview),
             "待合并" => Ok(TaskStatus::Review),
+            "已合并" => Ok(TaskStatus::Merged),
             "已完成" => Ok(TaskStatus::Completed),
             other => Err(anyhow!("invalid task status: {other}")),
         }

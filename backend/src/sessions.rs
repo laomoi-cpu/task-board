@@ -44,7 +44,7 @@ pub fn read_session_events(session_id: &str, limit: usize) -> Result<Vec<String>
             if events.back() != Some(&event) {
                 events.push_back(event);
             }
-            while events.len() > limit {
+            while limit > 0 && events.len() > limit {
                 events.pop_front();
             }
         }

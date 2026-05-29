@@ -10,6 +10,7 @@ import {
   CircleStop,
   Clock,
   FolderOpen,
+  GitMerge,
   History,
   Info,
   Paperclip,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Send,
   SquareTerminal,
+  Trash2,
   X,
 } from "lucide-react";
 import "./styles.css";
@@ -28,7 +30,7 @@ type ApiEnvelope<T> = {
   error?: string;
 };
 
-type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "review中" | "计划待确认" | "待合并" | "已完成";
+type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "review中" | "计划待确认" | "待合并" | "已合并" | "已完成";
 type WorkerStatus = "working" | "attention" | "idle" | "offline";
 
 type Task = {
@@ -140,6 +142,7 @@ const TASK_STATUS_IN_PROGRESS: TaskStatus = "\u8fdb\u884c\u4e2d";
 const TASK_STATUS_REVIEW_IN_PROGRESS: TaskStatus = "review\u4e2d";
 const TASK_STATUS_PLAN_REVIEW: TaskStatus = "\u8ba1\u5212\u5f85\u786e\u8ba4";
 const TASK_STATUS_REVIEW: TaskStatus = "\u5f85\u5408\u5e76";
+const TASK_STATUS_MERGED: TaskStatus = "\u5df2\u5408\u5e76";
 const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
 
 class ApiResponseError extends Error {}
@@ -312,7 +315,9 @@ function App() {
   const activeTasks = tasks.filter(
     (task) => task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_REVIEW_IN_PROGRESS,
   );
-  const attentionTasks = tasks.filter((task) => task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW);
+  const attentionTasks = tasks.filter(
+    (task) => task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW || task.status === TASK_STATUS_MERGED,
+  );
   const waitingTasks = tasks.filter((task) => !activeTasks.includes(task) && !attentionTasks.includes(task));
 
   return (
@@ -403,6 +408,10 @@ function App() {
         <WorkerDetailDialog
           worker={activeWorker}
           onClose={() => setActiveWorker(null)}
+          onDeleted={async () => {
+            setActiveWorker(null);
+            await load(false);
+          }}
           onChanged={async () => {
             await load(false);
             const updated = await api<Worker>(`/workers/${activeWorker.id}`).catch(() => null);
@@ -718,6 +727,32 @@ function TaskNextStepDialog({
   );
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [recentMessages, setRecentMessages] = React.useState<string[]>([]);
+  const [allMessages, setAllMessages] = React.useState<string[]>([]);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [loadingMessages, setLoadingMessages] = React.useState(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadRecent = async () => {
+      setLoadingMessages(true);
+      try {
+        const messages = await api<string[]>(`/tasks/${task.id}/session-events?limit=5`);
+        if (!cancelled) {
+          setRecentMessages(messages);
+          setError("");
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) setLoadingMessages(false);
+      }
+    };
+    void loadRecent();
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id]);
 
   async function closeTask() {
     setSaving(true);
@@ -758,7 +793,36 @@ function TaskNextStepDialog({
     }
   }
 
+  async function openFullHistory() {
+    setLoadingMessages(true);
+    try {
+      setAllMessages(await api<string[]>(`/tasks/${task.id}/session-events?limit=0`));
+      setHistoryOpen(true);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoadingMessages(false);
+    }
+  }
+
+  async function mergeTask() {
+    const currentWorkerName = workerNameForTask(task, workers);
+    if (!window.confirm(`确认让 ${currentWorkerName} 合并 TASK-${task.id} 到 master?`)) return;
+    setSaving(true);
+    try {
+      await api<Task>(`/tasks/${task.id}/merge`, { method: "POST" });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
+    <>
     <Modal title={`TASK-${task.id} 下一步`} subtitle={task.brief} onClose={onClose}>
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="form-grid">
@@ -770,6 +834,20 @@ function TaskNextStepDialog({
           <span>当前 Worker</span>
           <input value={workerNameForTask(task, workers)} readOnly />
         </label>
+        <label>
+          <span>任务详情</span>
+          <textarea value={task.detail || "无"} rows={7} readOnly />
+        </label>
+        <div className="task-session-box">
+          <div className="task-session-header">
+            <strong>最后 5 句会话消息</strong>
+            <button type="button" onClick={() => void openFullHistory()} disabled={loadingMessages || !task.sessionId}>
+              <History size={14} />
+              查看所有历史
+            </button>
+          </div>
+          <SessionMessageList messages={recentMessages} emptyText={task.sessionId ? "暂无会话消息" : "任务未关联 session"} />
+        </div>
         <label>
           <span>转交给</span>
           <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
@@ -792,11 +870,46 @@ function TaskNextStepDialog({
         <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
           关闭任务
         </button>
+        <button disabled={saving || !currentWorkerId} onClick={() => void mergeTask()}>
+          <GitMerge size={15} />
+          合并到 master
+        </button>
         <button className="primary-button" disabled={saving || !workerId || !description.trim()} onClick={() => void transferTask()}>
           转交给 worker
         </button>
       </DialogActions>
     </Modal>
+    {historyOpen ? (
+      <Modal title={`TASK-${task.id} 会话历史`} subtitle={task.sessionId || "无 session"} onClose={() => setHistoryOpen(false)} wide>
+        <SessionMessageList messages={allMessages} emptyText="暂无会话历史" full />
+      </Modal>
+    ) : null}
+    </>
+  );
+}
+
+function SessionMessageList({
+  messages,
+  emptyText,
+  full = false,
+}: {
+  messages: string[];
+  emptyText: string;
+  full?: boolean;
+}) {
+  return (
+    <div className={`task-session-messages ${full ? "full" : ""}`}>
+      {messages.map((message, index) => {
+        const parts = splitEventLine(message);
+        return (
+          <div className={`event-line ${eventTone(message)}`} key={`${index}-${message}`}>
+            <span className="event-label">{parts.label}</span>
+            <div className="event-content">{renderEventText(parts.text)}</div>
+          </div>
+        );
+      })}
+      {!messages.length ? <div className="empty-row">{emptyText}</div> : null}
+    </div>
   );
 }
 
@@ -989,7 +1102,17 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   );
 }
 
-function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; onClose: () => void; onChanged: () => void }) {
+function WorkerDetailDialog({
+  worker,
+  onClose,
+  onChanged,
+  onDeleted,
+}: {
+  worker: Worker;
+  onClose: () => void;
+  onChanged: () => void;
+  onDeleted: () => void;
+}) {
   const [currentWorker, setCurrentWorker] = React.useState(worker);
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
@@ -1129,6 +1252,21 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function deleteWorker() {
+    if (!window.confirm(`第一次确认：删除 worker ${currentWorker.name}?`)) return;
+    if (!window.confirm(`第二次确认：会同时关闭该 worker 的 Codex 进程，确认删除？`)) return;
+    setBusy(true);
+    try {
+      await api(`/workers/${currentWorker.id}`, { method: "DELETE" });
+      setError("");
+      onDeleted();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveModelValue(nextModel: string) {
     const normalized = nextModel.trim();
     if (!normalized || normalized === currentWorker.model) return;
@@ -1210,14 +1348,24 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
       } · ${currentWorker.workDir}`}
       onClose={onClose}
       actions={
-        <button
-          className="icon-button small-icon"
-          onClick={() => void openCmd()}
-          disabled={busy || !currentWorker.sessionId}
-          title={currentWorker.sessionId ? "在 cmd 中 resume 这个 Codex session" : "等待 session id"}
-        >
-          <SquareTerminal size={16} />
-        </button>
+        <div className="modal-action-row">
+          <button
+            className="icon-button small-icon"
+            onClick={() => void openCmd()}
+            disabled={busy || !currentWorker.sessionId}
+            title={currentWorker.sessionId ? "在 cmd 中 resume 这个 Codex session" : "等待 session id"}
+          >
+            <SquareTerminal size={16} />
+          </button>
+          <button
+            className="icon-button small-icon danger-icon"
+            onClick={() => void deleteWorker()}
+            disabled={busy}
+            title="删除 worker 并关闭 Codex"
+          >
+            <Trash2 size={16} />
+          </button>
+        </div>
       }
       wide
     >
@@ -1555,7 +1703,7 @@ function formatDuration(ms: number) {
 
 function statusClass(status: TaskStatus) {
   if (status === "进行中" || status === "review中") return "working";
-  if (status === "计划待确认" || status === "待合并") return "attention";
+  if (status === "计划待确认" || status === "待合并" || status === "已合并") return "attention";
   return "idle";
 }
 
