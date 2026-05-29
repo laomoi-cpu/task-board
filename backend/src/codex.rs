@@ -17,6 +17,8 @@ pub struct CodexAppServer {
     session_id: Mutex<Option<String>>,
     active_session_id: Mutex<Option<String>>,
     thread_id: Mutex<Option<String>>,
+    active_turn_id: Mutex<Option<String>>,
+    active_turn_started_at: Mutex<Option<std::time::Instant>>,
     cwd: PathBuf,
     pid: u32,
     stdin: Mutex<ChildStdin>,
@@ -70,6 +72,8 @@ impl CodexAppServer {
             session_id: Mutex::new(resume_session_id.clone()),
             active_session_id: Mutex::new(None),
             thread_id: Mutex::new(None),
+            active_turn_id: Mutex::new(None),
+            active_turn_started_at: Mutex::new(None),
             cwd,
             pid: child.id(),
             stdin: Mutex::new(stdin),
@@ -122,6 +126,13 @@ impl CodexAppServer {
         *self.effort.lock().unwrap() = normalize_effort(effort);
     }
 
+    pub fn working_since_ms(&self) -> Option<u128> {
+        self.active_turn_started_at
+            .lock()
+            .unwrap()
+            .map(|started_at| started_at.elapsed().as_millis())
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
@@ -151,7 +162,7 @@ impl CodexAppServer {
         self.push_event(json!({ "type": "user_message", "text": text }));
         let model = self.model();
         let effort = self.effort();
-        self.request(
+        let result = self.request(
             "turn/start",
             json!({
                 "threadId": thread_id,
@@ -164,6 +175,33 @@ impl CodexAppServer {
             }),
             Duration::from_secs(30),
         )?;
+        self.update_turn_from_value(&result);
+        Ok(())
+    }
+
+    pub fn interrupt_turn(&self) -> Result<()> {
+        let thread_id = self
+            .thread_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("codex app-server thread is not ready"))?;
+        let turn_id = self
+            .active_turn_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("codex app-server is not working"))?;
+        self.request(
+            "turn/interrupt",
+            json!({
+                "threadId": thread_id,
+                "turnId": turn_id,
+            }),
+            Duration::from_secs(10),
+        )?;
+        self.push_event(json!({ "type": "turn_aborted", "text": "interrupted by user" }));
+        self.clear_active_turn();
         Ok(())
     }
 
@@ -286,11 +324,13 @@ impl CodexAppServer {
         if method == "codex/event" || method.starts_with("codex/event/") {
             if let Some(msg) = value.get("params").and_then(|params| params.get("msg")) {
                 self.update_thread_from_value(msg);
+                self.update_turn_from_value(msg);
                 self.push_event(msg.clone());
                 return;
             }
         }
         self.update_thread_from_value(&value);
+        self.update_turn_from_value(&value);
         self.push_event(value);
     }
 
@@ -329,6 +369,45 @@ impl CodexAppServer {
                 }
             }
         }
+    }
+
+    fn update_turn_from_value(&self, value: &Value) {
+        let turn = value
+            .get("turn")
+            .or_else(|| value.get("params").and_then(|params| params.get("turn")));
+        if let Some(turn) = turn {
+            let status = turn.get("status").and_then(Value::as_str);
+            if let Some(id) = turn.get("id").and_then(Value::as_str) {
+                match status {
+                    Some("running") | Some("inProgress") | Some("pending") | None => {
+                        *self.active_turn_id.lock().unwrap() = Some(id.to_string());
+                        let mut started_at = self.active_turn_started_at.lock().unwrap();
+                        if started_at.is_none() {
+                            *started_at = Some(std::time::Instant::now());
+                        }
+                    }
+                    Some("completed") | Some("failed") | Some("cancelled") | Some("canceled")
+                    | Some("interrupted") => self.clear_active_turn(),
+                    _ => {}
+                }
+            }
+        }
+
+        match value.get("type").and_then(Value::as_str) {
+            Some("task_started") => {
+                let mut started_at = self.active_turn_started_at.lock().unwrap();
+                if started_at.is_none() {
+                    *started_at = Some(std::time::Instant::now());
+                }
+            }
+            Some("task_complete") | Some("turn_aborted") => self.clear_active_turn(),
+            _ => {}
+        }
+    }
+
+    fn clear_active_turn(&self) {
+        *self.active_turn_id.lock().unwrap() = None;
+        *self.active_turn_started_at.lock().unwrap() = None;
     }
 
     fn push_event(&self, value: Value) {

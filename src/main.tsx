@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
+  CircleStop,
   Clock,
   FolderOpen,
   History,
@@ -14,7 +15,6 @@ import {
   RotateCcw,
   Send,
   SquareTerminal,
-  Trash2,
   X,
 } from "lucide-react";
 import "./styles.css";
@@ -55,6 +55,7 @@ type Worker = {
   effort: string;
   pid: number;
   running: boolean;
+  workingSinceMs?: number | null;
   status: WorkerStatus;
   assignedTaskIds: number[];
   recentEvents: string[];
@@ -654,6 +655,21 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function interrupt() {
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/interrupt`, { method: "POST" });
+      setCurrentWorker(nextWorker);
+      await refresh();
+      onChanged();
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function openCmd() {
     if (!currentWorker.sessionId) return;
     setBusy(true);
@@ -812,17 +828,26 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
         </div>
       ) : null}
       <div className="worker-events" ref={eventRef}>
-        {events.map((event, index) => (
-          <div className="event-line" key={`${index}-${event}`}>
-            {event}
+        {events.map((event, index) => {
+          const parts = splitEventLine(event);
+          return (
+            <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
+              <span className="event-label">{parts.label}</span>
+              <span>{parts.text}</span>
+            </div>
+          );
+        })}
+        {currentWorker.status === "working" ? (
+          <div className="working-line">
+            Working {formatDuration(currentWorker.workingSinceMs ?? 0)}
           </div>
-        ))}
+        ) : null}
         {!events.length ? <div className="empty-row">暂无交互内容</div> : null}
       </div>
       <footer className="terminal-controls">
-        <button className="danger-button" onClick={() => void stop()} disabled={busy}>
-          <Trash2 size={15} />
-          停止
+        <button className="danger-button" onClick={() => void interrupt()} disabled={busy || currentWorker.status !== "working"}>
+          <CircleStop size={15} />
+          打断
         </button>
         <input
           value={text}
@@ -915,6 +940,31 @@ function StatusBadge({ status }: { status: TaskStatus }) {
 
 function StatusDot({ status }: { status: WorkerStatus }) {
   return <span className={`status-dot ${status}`} />;
+}
+
+function splitEventLine(event: string) {
+  const match = event.match(/^([^:\n]{2,24}):\s*([\s\S]*)$/);
+  if (!match) return { label: "", text: event };
+  return { label: `${match[1]}:`, text: match[2] };
+}
+
+function eventTone(event: string) {
+  if (event.startsWith("User:")) return "event-user";
+  if (event.startsWith("Assistant:")) return "event-assistant";
+  if (event.startsWith("Reasoning:")) return "event-reasoning";
+  if (event.startsWith("Command output:")) return "event-output";
+  if (event.startsWith("Command:")) return "event-command";
+  if (event.startsWith("Approval:") || event.startsWith("Status: aborted")) return "event-warning";
+  if (event.startsWith("System:") || event.startsWith("Session:") || event.startsWith("Status:")) return "event-system";
+  return "event-plain";
+}
+
+function formatDuration(ms: number) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes <= 0) return `${seconds}s`;
+  return `${minutes}m ${seconds.toString().padStart(2, "0")}s`;
 }
 
 function statusClass(status: TaskStatus) {

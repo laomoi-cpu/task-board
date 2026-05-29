@@ -110,6 +110,7 @@ pub struct WorkerSnapshot {
     pub effort: String,
     pub pid: u32,
     pub running: bool,
+    pub working_since_ms: Option<u128>,
     pub status: WorkerStatus,
     pub assigned_task_ids: Vec<i64>,
     pub recent_events: Vec<String>,
@@ -230,6 +231,18 @@ impl WorkerManager {
             .cloned()
             .ok_or_else(|| anyhow!("worker {id} not found"))?;
         worker.codex().send_user_message(text)
+    }
+
+    pub async fn interrupt(&self, id: &str) -> Result<WorkerSnapshot> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        worker.codex().interrupt_turn()?;
+        Ok(worker.snapshot())
     }
 
     pub async fn set_model(&self, id: &str, model: String) -> Result<WorkerSnapshot> {
@@ -531,7 +544,8 @@ impl Worker {
         let codex = self.codex();
         let session_path = self.session_path.read().unwrap().clone();
         let recent_events = self.events(20);
-        let status = classify_worker_status(codex.is_running(), &recent_events);
+        let working_since_ms = codex.working_since_ms();
+        let status = classify_worker_status(codex.is_running(), working_since_ms, &recent_events);
         let assigned_task_ids = self
             .assigned_task_ids
             .try_read()
@@ -548,6 +562,7 @@ impl Worker {
             effort: codex.effort(),
             pid: codex.pid(),
             running: codex.is_running(),
+            working_since_ms,
             status,
             assigned_task_ids,
             recent_events,
@@ -659,9 +674,16 @@ fn normalize_effort(effort: Option<String>) -> String {
     }
 }
 
-fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {
+fn classify_worker_status(
+    running: bool,
+    working_since_ms: Option<u128>,
+    events: &[String],
+) -> WorkerStatus {
     if !running {
         return WorkerStatus::Offline;
+    }
+    if working_since_ms.is_some() {
+        return WorkerStatus::Working;
     }
 
     let mut turn_running = false;
@@ -699,7 +721,7 @@ mod tests {
             "Status: started".to_string(),
         ];
         assert!(matches!(
-            classify_worker_status(true, &events),
+            classify_worker_status(true, None, &events),
             WorkerStatus::Working
         ));
 
@@ -709,7 +731,7 @@ mod tests {
             "Status: completed".to_string(),
         ];
         assert!(matches!(
-            classify_worker_status(true, &events),
+            classify_worker_status(true, None, &events),
             WorkerStatus::Idle
         ));
     }
@@ -717,12 +739,20 @@ mod tests {
     #[test]
     fn worker_status_marks_aborted_or_approval_as_attention() {
         assert!(matches!(
-            classify_worker_status(true, &["Status: aborted".to_string()]),
+            classify_worker_status(true, None, &["Status: aborted".to_string()]),
             WorkerStatus::Attention
         ));
         assert!(matches!(
-            classify_worker_status(true, &["Approval: command".to_string()]),
+            classify_worker_status(true, None, &["Approval: command".to_string()]),
             WorkerStatus::Attention
+        ));
+    }
+
+    #[test]
+    fn worker_status_prefers_active_turn_timer() {
+        assert!(matches!(
+            classify_worker_status(true, Some(1200), &["Status: completed".to_string()]),
+            WorkerStatus::Working
         ));
     }
 }

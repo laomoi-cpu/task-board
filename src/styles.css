@@ -449,8 +449,8 @@ button:disabled {
 }
 
 .wide-modal {
-  width: min(1080px, calc(100vw - 48px));
-  height: min(780px, calc(100vh - 48px));
+  width: min(1280px, calc(100vw - 32px));
+  height: min(900px, calc(100vh - 32px));
 }
 
 .modal-header {
@@ -722,8 +722,8 @@ button:disabled {
 }
 
 .worker-events {
-  height: calc(100vh - 250px);
-  min-height: 380px;
+  height: calc(100vh - 230px);
+  min-height: 460px;
   overflow: auto;
   border: 1px solid #172235;
   border-radius: 8px;
@@ -735,9 +735,84 @@ button:disabled {
 }
 
 .event-line {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr);
+  gap: 10px;
   padding: 6px 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   white-space: pre-wrap;
+}
+
+.event-label {
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.event-user {
+  color: #f8fafc;
+  background: rgba(69, 137, 255, 0.08);
+}
+
+.event-user .event-label {
+  color: #7cc7ff;
+}
+
+.event-assistant {
+  color: #d8f7e7;
+}
+
+.event-assistant .event-label {
+  color: #5ee6a8;
+}
+
+.event-reasoning {
+  color: #c8d4e4;
+}
+
+.event-reasoning .event-label {
+  color: #b9a7ff;
+}
+
+.event-command {
+  color: #f9e6b1;
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.event-command .event-label {
+  color: #fbbf24;
+}
+
+.event-output {
+  color: #d8dee9;
+}
+
+.event-output .event-label {
+  color: #94a3b8;
+}
+
+.event-warning {
+  color: #ffd7dd;
+  background: rgba(244, 63, 94, 0.12);
+}
+
+.event-warning .event-label {
+  color: #fb7185;
+}
+
+.event-system {
+  color: #b9c7d8;
+}
+
+.event-system .event-label {
+  color: #7dd3fc;
+}
+
+.working-line {
+  margin: 8px 10px 10px 136px;
+  border-left: 2px solid #37d399;
+  padding: 3px 0 3px 10px;
+  color: #79f2bd;
+  font-weight: 750;
 }
 
 .terminal-controls {

@@ -116,6 +116,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/events", get(worker_events))
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
+        .route("/api/workers/:id/interrupt", post(interrupt_worker))
         .route("/api/workers/:id/model", post(set_worker_model))
         .route("/api/workers/:id/effort", post(set_worker_effort))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
@@ -318,6 +319,14 @@ async fn send_worker_message(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.workers.send(&id, input.text).await?;
     Ok(Json(json!({ "ok": true, "data": { "sent": true } })))
+}
+
+async fn interrupt_worker(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.interrupt(&id).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
 }
 
 async fn set_worker_model(
