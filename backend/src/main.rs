@@ -653,9 +653,11 @@ struct SafeWorktreeTarget {
 
 fn ensure_safe_worktree_target(work_dir: &Path) -> Result<SafeWorktreeTarget> {
     let projects = projects_root();
-    let path = work_dir
-        .canonicalize()
-        .unwrap_or_else(|_| work_dir.to_path_buf());
+    let path = strip_windows_extended_prefix(
+        &work_dir
+            .canonicalize()
+            .unwrap_or_else(|_| work_dir.to_path_buf()),
+    );
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -700,7 +702,27 @@ fn projects_root() -> PathBuf {
 }
 
 fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    let mut value = path.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = value.strip_prefix("//?/UNC/") {
+        value = format!("//{rest}");
+    } else if let Some(rest) = value.strip_prefix("//?/") {
+        value = rest.to_string();
+    }
+    while value.ends_with('/') && value.len() > 3 {
+        value.pop();
+    }
+    value.to_lowercase()
+}
+
+fn strip_windows_extended_prefix(path: &Path) -> PathBuf {
+    let value = path.to_string_lossy();
+    if let Some(rest) = value.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = value.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 fn worktree_is_registered(porcelain: &str, target: &Path) -> bool {
@@ -847,6 +869,29 @@ async fn fail_assignment_job(jobs: &AssignmentJobs, job_id: &str, error: String)
         job.message = "Failed".to_string();
         job.error = Some(error.clone());
         job.log.push(format!("ERROR: {error}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_path_strips_windows_extended_prefix() {
+        assert_eq!(
+            normalize_path(Path::new(r"\\?\C:\projects\mgame6")),
+            normalize_path(Path::new(r"C:\projects\mgame6"))
+        );
+    }
+
+    #[test]
+    fn safe_worktree_target_accepts_extended_project_path() {
+        let target = ensure_safe_worktree_target(Path::new(r"\\?\C:\projects\mgame6")).unwrap();
+        assert_eq!(target.name, "mgame6");
+        assert_eq!(
+            normalize_path(&target.path),
+            normalize_path(Path::new(r"C:\projects\mgame6"))
+        );
     }
 }
 
