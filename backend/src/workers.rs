@@ -423,8 +423,11 @@ impl WorkerManager {
             .get(task_id)?
             .ok_or_else(|| anyhow!("task {task_id} not found"))?;
         let codex = worker.codex();
-        if classify_worker_status(codex.is_running(), codex.working_since_ms(), &worker.events(20))
-            != WorkerStatus::Idle
+        if classify_worker_status(
+            codex.is_running(),
+            codex.working_since_ms(),
+            &worker.events(20),
+        ) != WorkerStatus::Idle
         {
             return Err(anyhow!(
                 "worker {} is not idle and cannot receive a transferred task",
@@ -448,11 +451,8 @@ impl WorkerManager {
             .ok_or_else(|| anyhow!("task {task_id} not found"))?;
         self.tasks
             .record_worker_event("transfer", Some(&old_task), &task, Some(description))?;
-        self.store.record_worker_task(
-            &input.worker_id,
-            task.id,
-            task.session_id.as_deref(),
-        )?;
+        self.store
+            .record_worker_task(&input.worker_id, task.id, task.session_id.as_deref())?;
         self.refresh_task_membership(task.id).await?;
         let prompt = build_transfer_prompt(&task, &old_task, description);
         codex.send_user_message(prompt)?;
@@ -751,9 +751,10 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
    - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"待合并"}}'
    - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"计划待确认","detail":"这里写计划"}}'
 3. 如果需要计划，请先把任务状态更新为 计划待确认，并在回复里说明等待用户确认。
-4. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
-5. 完成开发和自测后，把任务状态更新为 待合并，并在回复里说明验证结果。
-6. 所有改动保持在当前工作目录内。
+4. 如果这次是在 review 已有任务相关代码，不要创建新任务；把当前任务状态更新为 review中，并把 review 结果写回当前任务。
+5. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
+6. 完成开发和自测后，把任务状态更新为 待合并，并在回复里说明验证结果。
+7. 所有改动保持在当前工作目录内。
 "#,
         detail = detail.unwrap_or("-")
     )
@@ -762,9 +763,18 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
 fn build_transfer_prompt(task: &Task, old_task: &Task, description: &str) -> String {
     let detail = [
         format!("转交说明:\n{description}"),
-        format!("任务原工作目录: {}", old_task.work_dir.as_deref().unwrap_or("-")),
-        format!("任务当前工作目录: {}", task.work_dir.as_deref().unwrap_or("-")),
-        format!("原 worker: {}", old_task.worker_id.as_deref().unwrap_or("-")),
+        format!(
+            "任务原工作目录: {}",
+            old_task.work_dir.as_deref().unwrap_or("-")
+        ),
+        format!(
+            "任务当前工作目录: {}",
+            task.work_dir.as_deref().unwrap_or("-")
+        ),
+        format!(
+            "原 worker: {}",
+            old_task.worker_id.as_deref().unwrap_or("-")
+        ),
         format!("当前 worker: {}", task.worker_id.as_deref().unwrap_or("-")),
         format!("原任务详情:\n{}", task.detail.as_deref().unwrap_or("-")),
     ]

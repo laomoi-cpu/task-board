@@ -14,6 +14,8 @@ pub enum TaskStatus {
     Todo,
     #[serde(rename = "进行中")]
     InProgress,
+    #[serde(rename = "review中")]
+    ReviewInProgress,
     #[serde(rename = "计划待确认")]
     PlanReview,
     #[serde(rename = "待合并")]
@@ -29,6 +31,7 @@ impl TaskStatus {
             TaskStatus::Brainstorming => "头脑风暴中",
             TaskStatus::Todo => "待领取",
             TaskStatus::InProgress => "进行中",
+            TaskStatus::ReviewInProgress => "review中",
             TaskStatus::PlanReview => "计划待确认",
             TaskStatus::Review => "待合并",
             TaskStatus::Completed => "已完成",
@@ -41,6 +44,7 @@ impl TaskStatus {
             "头脑风暴中" => Ok(TaskStatus::Brainstorming),
             "待领取" => Ok(TaskStatus::Todo),
             "进行中" => Ok(TaskStatus::InProgress),
+            "review中" => Ok(TaskStatus::ReviewInProgress),
             "计划待确认" => Ok(TaskStatus::PlanReview),
             "待合并" => Ok(TaskStatus::Review),
             "已完成" => Ok(TaskStatus::Completed),
@@ -191,7 +195,11 @@ impl TaskStore {
         let status = input.status.unwrap_or(TaskStatus::Todo);
         let now = now();
         let assignee = normalize_assignee(status, input.assignee);
-        let start_time = (status == TaskStatus::InProgress).then(|| now.clone());
+        let start_time = matches!(
+            status,
+            TaskStatus::InProgress | TaskStatus::ReviewInProgress
+        )
+        .then(|| now.clone());
         let end_time = (status == TaskStatus::Completed).then(|| now.clone());
 
         let conn = self.conn.lock().unwrap();
@@ -396,7 +404,11 @@ impl TaskStore {
 
 fn apply_status_transition(task: &mut Task, next: TaskStatus) {
     let now = now();
-    if task.status != TaskStatus::InProgress && next == TaskStatus::InProgress {
+    if !matches!(
+        task.status,
+        TaskStatus::InProgress | TaskStatus::ReviewInProgress
+    ) && matches!(next, TaskStatus::InProgress | TaskStatus::ReviewInProgress)
+    {
         task.start_time = Some(now.clone());
     }
     if next == TaskStatus::Completed {

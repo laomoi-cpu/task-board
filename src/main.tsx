@@ -26,7 +26,7 @@ type ApiEnvelope<T> = {
   error?: string;
 };
 
-type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "计划待确认" | "待合并" | "已完成";
+type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "review中" | "计划待确认" | "待合并" | "已完成";
 type WorkerStatus = "working" | "attention" | "idle" | "offline";
 
 type Task = {
@@ -103,6 +103,7 @@ const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
 const DEFAULT_CODEX_EFFORT = "high";
 const CODEX_EFFORT_OPTIONS = ["medium", "high", "xhigh"];
 const TASK_STATUS_IN_PROGRESS: TaskStatus = "\u8fdb\u884c\u4e2d";
+const TASK_STATUS_REVIEW_IN_PROGRESS: TaskStatus = "review\u4e2d";
 const TASK_STATUS_PLAN_REVIEW: TaskStatus = "\u8ba1\u5212\u5f85\u786e\u8ba4";
 const TASK_STATUS_REVIEW: TaskStatus = "\u5f85\u5408\u5e76";
 const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
@@ -264,7 +265,9 @@ function App() {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const activeTasks = tasks.filter((task) => task.status === TASK_STATUS_IN_PROGRESS);
+  const activeTasks = tasks.filter(
+    (task) => task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_REVIEW_IN_PROGRESS,
+  );
   const attentionTasks = tasks.filter((task) => task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW);
   const waitingTasks = tasks.filter((task) => !activeTasks.includes(task) && !attentionTasks.includes(task));
 
@@ -367,7 +370,12 @@ function App() {
   );
 
   function setEditingTaskAndOpen(task: Task) {
-    if (task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW) {
+    if (
+      task.status === TASK_STATUS_IN_PROGRESS ||
+      task.status === TASK_STATUS_REVIEW_IN_PROGRESS ||
+      task.status === TASK_STATUS_PLAN_REVIEW ||
+      task.status === TASK_STATUS_REVIEW
+    ) {
       setNextStepTask(task);
       return;
     }
@@ -1339,7 +1347,7 @@ function formatDuration(ms: number) {
 }
 
 function statusClass(status: TaskStatus) {
-  if (status === "进行中") return "working";
+  if (status === "进行中" || status === "review中") return "working";
   if (status === "计划待确认" || status === "待合并") return "attention";
   return "idle";
 }
