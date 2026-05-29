@@ -734,6 +734,66 @@ button:disabled {
   white-space: nowrap;
 }
 
+.event-content {
+  min-width: 0;
+  white-space: pre-wrap;
+}
+
+.event-text-fragment {
+  white-space: pre-wrap;
+}
+
+.event-code-block {
+  position: relative;
+  margin: 7px 0;
+  overflow: auto;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  border-left-width: 3px;
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: #0d1117;
+  color: #e6edf3;
+  font-family: var(--mono-font);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.event-code-block code {
+  display: block;
+  white-space: pre;
+}
+
+.event-code-lang {
+  display: block;
+  margin-bottom: 6px;
+  color: #8b949e;
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+}
+
+.event-code-text {
+  border-left-color: #58a6ff;
+  background: #0b1220;
+  color: #dbeafe;
+}
+
+.event-code-shell {
+  border-left-color: #56d364;
+  color: #dcfce7;
+}
+
+.event-code-data {
+  border-left-color: #d29922;
+  color: #fde68a;
+}
+
+.event-code-source {
+  border-left-color: #bc8cff;
+  color: #e9d5ff;
+}
+
 .event-user {
   color: #e6edf3;
   background: rgba(59, 130, 246, 0.1);

@@ -800,7 +800,7 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
           return (
             <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
               <span className="event-label">{parts.label}</span>
-              <span>{parts.text}</span>
+              <div className="event-content">{renderEventText(parts.text)}</div>
             </div>
           );
         })}
@@ -954,6 +954,56 @@ function splitEventLine(event: string) {
   const match = event.match(/^([^:\n]{2,24}):\s*([\s\S]*)$/);
   if (!match) return { label: "", text: event };
   return { label: `${match[1]}:`, text: match[2] };
+}
+
+type EventTextPart =
+  | { type: "text"; text: string }
+  | { type: "code"; lang: string; text: string };
+
+function renderEventText(text: string) {
+  return parseFencedBlocks(text).map((part, index) => {
+    if (part.type === "code") {
+      return (
+        <pre className={`event-code-block ${eventCodeTone(part.lang)}`} key={`code-${index}`}>
+          {part.lang ? <span className="event-code-lang">{part.lang}</span> : null}
+          <code>{part.text}</code>
+        </pre>
+      );
+    }
+    return (
+      <span className="event-text-fragment" key={`text-${index}`}>
+        {part.text}
+      </span>
+    );
+  });
+}
+
+function parseFencedBlocks(text: string): EventTextPart[] {
+  const parts: EventTextPart[] = [];
+  const fence = /```([^\n`]*)\n?([\s\S]*?)```/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(fence)) {
+    if (match.index > lastIndex) {
+      parts.push({ type: "text", text: text.slice(lastIndex, match.index) });
+    }
+    parts.push({
+      type: "code",
+      lang: match[1].trim().toLowerCase(),
+      text: match[2].replace(/^\n/, "").replace(/\n$/, ""),
+    });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push({ type: "text", text: text.slice(lastIndex) });
+  }
+  return parts.length ? parts : [{ type: "text", text }];
+}
+
+function eventCodeTone(lang: string) {
+  if (lang === "text" || lang === "log" || !lang) return "event-code-text";
+  if (lang.includes("sh") || lang === "bash" || lang === "powershell" || lang === "ps1") return "event-code-shell";
+  if (lang === "json" || lang === "yaml" || lang === "yml" || lang === "toml") return "event-code-data";
+  return "event-code-source";
 }
 
 function eventTone(event: string) {
