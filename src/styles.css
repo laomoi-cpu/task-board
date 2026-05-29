@@ -474,6 +474,30 @@ button:disabled {
   font-size: 13px;
 }
 
+.worker-name-editor {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+
+.worker-name-editor span {
+  color: #647386;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.worker-name-editor input {
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #cfd8e3;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #17202a;
+}
+
 .worker-empty {
   place-items: center;
   justify-content: center;

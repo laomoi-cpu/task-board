@@ -1177,6 +1177,7 @@ function WorkerDetailDialog({
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
   const [rebuildJob, setRebuildJob] = React.useState<WorkerCreationJob | null>(null);
+  const [workerName, setWorkerName] = React.useState(worker.name);
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
@@ -1190,6 +1191,7 @@ function WorkerDetailDialog({
 
   React.useEffect(() => {
     setCurrentWorker(worker);
+    setWorkerName(worker.name);
     setModel(worker.model || DEFAULT_CODEX_MODEL);
     setEffort(worker.effort || DEFAULT_CODEX_EFFORT);
   }, [worker]);
@@ -1393,6 +1395,31 @@ function WorkerDetailDialog({
     }
   }
 
+  async function saveWorkerName(nextName: string) {
+    const normalized = nextName.trim();
+    if (!normalized) {
+      setWorkerName(currentWorker.name);
+      return;
+    }
+    if (normalized === currentWorker.name) return;
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/name`, {
+        method: "POST",
+        body: JSON.stringify({ name: normalized }),
+      });
+      setCurrentWorker(nextWorker);
+      setWorkerName(nextWorker.name);
+      onChanged();
+      setError("");
+    } catch (err) {
+      setWorkerName(currentWorker.name);
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveEffortValue(nextEffort: string) {
     if (!nextEffort.trim() || nextEffort === currentWorker.effort) return;
     setBusy(true);
@@ -1493,6 +1520,25 @@ function WorkerDetailDialog({
           历史
         </button>
       </div>
+      <label className="worker-name-editor">
+        <span>Worker 名字</span>
+        <input
+          value={workerName}
+          onChange={(event) => setWorkerName(event.target.value)}
+          onBlur={(event) => void saveWorkerName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.currentTarget.blur();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              setWorkerName(currentWorker.name);
+              event.currentTarget.blur();
+            }
+          }}
+          disabled={busy}
+        />
+      </label>
       {historyOpen ? (
         <div className="worker-task-history">
           {history.map((item) => (

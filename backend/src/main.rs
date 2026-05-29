@@ -32,7 +32,8 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 use workers::{
     AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
-    SetWorkerEffortRequest, SetWorkerModelRequest, TransferTaskRequest, WorkerManager,
+    SetWorkerEffortRequest, SetWorkerModelRequest, SetWorkerNameRequest, TransferTaskRequest,
+    WorkerManager,
 };
 
 const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
@@ -224,6 +225,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
         .route("/api/workers/:id/interrupt", post(interrupt_worker))
+        .route("/api/workers/:id/name", post(set_worker_name))
         .route("/api/workers/:id/model", post(set_worker_model))
         .route("/api/workers/:id/effort", post(set_worker_effort))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
@@ -656,6 +658,15 @@ async fn set_worker_model(
     Json(input): Json<SetWorkerModelRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.set_model(&id, input.model).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
+}
+
+async fn set_worker_name(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<SetWorkerNameRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.set_name(&id, input.name).await?;
     Ok(Json(json!({ "ok": true, "data": worker })))
 }
 

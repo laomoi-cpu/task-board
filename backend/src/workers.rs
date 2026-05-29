@@ -53,6 +53,12 @@ pub struct SetWorkerEffortRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetWorkerNameRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResumeWorkerSessionRequest {
     pub session_id: String,
 }
@@ -134,7 +140,7 @@ pub enum WorkerStatus {
 
 pub struct Worker {
     id: String,
-    name: String,
+    name: StdRwLock<String>,
     assigned_task_ids: RwLock<Vec<i64>>,
     session_path: StdRwLock<Option<String>>,
     codex: StdRwLock<Arc<CodexAppServer>>,
@@ -257,7 +263,7 @@ impl WorkerManager {
         .await?;
         let worker = Arc::new(Worker {
             id: persisted.id,
-            name: persisted.name,
+            name: StdRwLock::new(persisted.name),
             assigned_task_ids: RwLock::new(Vec::new()),
             session_path: StdRwLock::new(persisted.session_path),
             codex: StdRwLock::new(codex),
@@ -307,7 +313,7 @@ impl WorkerManager {
         .await?;
         let worker = Arc::new(Worker {
             id: id.clone(),
-            name,
+            name: StdRwLock::new(name),
             assigned_task_ids: RwLock::new(Vec::new()),
             session_path: StdRwLock::new(session_path),
             codex: StdRwLock::new(codex),
@@ -385,6 +391,24 @@ impl WorkerManager {
             model: snapshot.model.clone(),
             effort: snapshot.effort.clone(),
         })?;
+        Ok(snapshot)
+    }
+
+    pub async fn set_name(&self, id: &str, name: String) -> Result<WorkerSnapshot> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(anyhow!("worker name is required"));
+        }
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        *worker.name.write().unwrap() = name.to_string();
+        let snapshot = worker.snapshot();
+        self.persist_snapshot(&snapshot)?;
         Ok(snapshot)
     }
 
@@ -634,7 +658,7 @@ impl WorkerManager {
                 Ok(codex) => {
                     let worker = Arc::new(Worker {
                         id: persisted.id.clone(),
-                        name: persisted.name.clone(),
+                        name: StdRwLock::new(persisted.name.clone()),
                         assigned_task_ids: RwLock::new(
                             self.tasks.active_task_ids_for_worker(&persisted.id)?,
                         ),
@@ -804,7 +828,7 @@ impl Worker {
             .unwrap_or_default();
         WorkerSnapshot {
             id: self.id.clone(),
-            name: self.name.clone(),
+            name: self.name.read().unwrap().clone(),
             work_dir: codex.cwd(),
             session_id: codex.session_id(),
             active_session_id: codex.active_session_id(),
