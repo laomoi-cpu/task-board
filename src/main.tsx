@@ -419,8 +419,10 @@ function App() {
                 onClick={() => setActiveView(worker.id)}
                 title={`${worker.name}\n${worker.workDir}`}
               >
-                <Bot size={16} />
-                <span className="taskbar-worker-name">{worker.name}</span>
+                <span className="taskbar-worker-title">
+                  <Bot size={16} />
+                  <span className="taskbar-worker-name">{worker.name}</span>
+                </span>
                 {workerTasks[0] ? <span className="taskbar-task-name">{workerTasks[0].brief}</span> : null}
                 {hasAttentionTask ? <span className="worker-attention-dot" title="有关联任务需要确认" /> : null}
               </button>

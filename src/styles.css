@@ -614,6 +614,18 @@ button:disabled {
   opacity: 0.78;
 }
 
+.taskbar-worker-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: calc(100% - 16px);
+}
+
+.taskbar-worker-title svg {
+  flex: 0 0 auto;
+}
+
 .taskbar-worker-name,
 .taskbar-task-name,
 .task-manager-tab span {
