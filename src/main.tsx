@@ -1717,7 +1717,7 @@ function Modal({
   const content = (
     <section className={`${embedded ? "workspace-modal" : "modal"} ${wide ? "wide-modal" : ""}`}>
       <header className="modal-header">
-        <div>
+        <div className="modal-heading">
           <div className="modal-title-row">
             <h2>{title}</h2>
             {titleActions}
