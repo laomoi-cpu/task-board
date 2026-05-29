@@ -3,7 +3,7 @@
   background: #eef2f6;
   --ui-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui,
     -apple-system, BlinkMacSystemFont, sans-serif;
-  --mono-font: "CaskaydiaCove Nerd Font", "Cascadia Code", "Cascadia Mono", "JetBrains Mono",
+  --mono-font: "Cascadia Mono", "Cascadia Code", "CaskaydiaCove Nerd Font", "JetBrains Mono",
     "Microsoft YaHei UI", Consolas, monospace;
   font-family: var(--ui-font);
   font-synthesis: none;
@@ -747,9 +747,9 @@ button:disabled {
   height: calc(100vh - 235px);
   min-height: 500px;
   overflow: auto;
-  border: 1px solid #1f2937;
+  border: 1px solid #2b2b2b;
   border-radius: 8px;
-  background: #070b11;
+  background: #0c0c0c;
   color: #d6deeb;
   font-family: var(--mono-font);
   font-size: 15px;
