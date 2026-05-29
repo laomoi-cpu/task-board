@@ -1117,6 +1117,7 @@ function WorkerDetailDialog({
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
+  const [rebuildJob, setRebuildJob] = React.useState<WorkerCreationJob | null>(null);
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
@@ -1133,6 +1134,38 @@ function WorkerDetailDialog({
     setModel(worker.model || DEFAULT_CODEX_MODEL);
     setEffort(worker.effort || DEFAULT_CODEX_EFFORT);
   }, [worker]);
+
+  React.useEffect(() => {
+    if (!rebuildJob || rebuildJob.status !== "running") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await api<WorkerCreationJob>(`/worker-creation-jobs/${rebuildJob.jobId}`);
+        if (cancelled) return;
+        setRebuildJob(next);
+        if (next.status !== "running") {
+          setBusy(false);
+          if (next.status === "succeeded" && next.result) {
+            setCurrentWorker(next.result);
+            setModel(next.result.model || DEFAULT_CODEX_MODEL);
+            setEffort(next.result.effort || DEFAULT_CODEX_EFFORT);
+            onChanged();
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setBusy(false);
+          setError(String(err));
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [rebuildJob?.jobId, rebuildJob?.status, onChanged]);
 
   const refresh = React.useCallback(async () => {
     const [next, nextWorker] = await Promise.all([
@@ -1252,6 +1285,19 @@ function WorkerDetailDialog({
     }
   }
 
+  async function rebuildWorktree() {
+    if (!window.confirm(`确认重建 worker ${currentWorker.name} 的 worktree?`)) return;
+    setBusy(true);
+    try {
+      const job = await api<WorkerCreationJob>(`/workers/${currentWorker.id}/rebuild-worktree`, { method: "POST" });
+      setRebuildJob(job);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+      setBusy(false);
+    }
+  }
+
   async function deleteWorker() {
     if (!window.confirm(`第一次确认：删除 worker ${currentWorker.name}?`)) return;
     if (!window.confirm(`第二次确认：会同时关闭该 worker 的 Codex 进程，确认删除？`)) return;
@@ -1339,6 +1385,7 @@ function WorkerDetailDialog({
   }
 
   return (
+    <>
     <Modal
       title={currentWorker.name}
       subtitle={`${currentWorker.sessionId || `pid ${currentWorker.pid}`} ${
@@ -1349,6 +1396,14 @@ function WorkerDetailDialog({
       onClose={onClose}
       actions={
         <div className="modal-action-row">
+          <button
+            className="icon-button small-icon"
+            onClick={() => void rebuildWorktree()}
+            disabled={busy}
+            title="重建 worktree 并重启 Codex"
+          >
+            <RefreshCw size={16} />
+          </button>
           <button
             className="icon-button small-icon"
             onClick={() => void openCmd()}
@@ -1515,6 +1570,15 @@ function WorkerDetailDialog({
         </div>
       </footer>
     </Modal>
+    {rebuildJob ? (
+      <AssignmentProgressDialog
+        job={rebuildJob}
+        onClose={() => {
+          if (rebuildJob.status !== "running") setRebuildJob(null);
+        }}
+      />
+    ) : null}
+    </>
   );
 }
 

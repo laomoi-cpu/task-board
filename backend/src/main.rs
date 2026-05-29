@@ -228,6 +228,10 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/effort", post(set_worker_effort))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
         .route(
+            "/api/workers/:id/rebuild-worktree",
+            post(start_worker_rebuild_job),
+        )
+        .route(
             "/api/workers/:id/resume-session",
             post(resume_worker_session),
         )
@@ -677,6 +681,41 @@ async fn open_worker_cmd(
     Ok(Json(json!({ "ok": true, "data": result })))
 }
 
+async fn start_worker_rebuild_job(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state
+        .workers
+        .get(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?;
+    let snapshot = WorkerCreationJobSnapshot {
+        job_id: Uuid::new_v4().to_string(),
+        target: Some(worktree_target_name(Path::new(&worker.work_dir))?),
+        create_worktree: true,
+        status: AssignmentJobStatus::Running,
+        message: "Queued".to_string(),
+        log: Vec::new(),
+        result: None,
+        error: None,
+    };
+    state
+        .worker_creation_jobs
+        .jobs
+        .write()
+        .await
+        .insert(snapshot.job_id.clone(), snapshot.clone());
+
+    let state_for_job = state.clone();
+    let job_id = snapshot.job_id.clone();
+    tokio::spawn(async move {
+        run_worker_rebuild_job(state_for_job, job_id, id).await;
+    });
+
+    Ok(Json(json!({ "ok": true, "data": snapshot })))
+}
+
 async fn assign_task(
     State(state): State<AppState>,
     AxumPath(worker_id): AxumPath<String>,
@@ -781,6 +820,44 @@ async fn run_worker_creation_job_inner(
             effort: input.effort,
         })
         .await?;
+    complete_worker_creation_job(&state.worker_creation_jobs, job_id, worker).await;
+    Ok(())
+}
+
+async fn run_worker_rebuild_job(state: AppState, job_id: String, worker_id: String) {
+    let result = run_worker_rebuild_job_inner(&state, &job_id, &worker_id).await;
+    if let Err(err) = result {
+        fail_worker_creation_job(&state.worker_creation_jobs, &job_id, err.to_string()).await;
+    }
+}
+
+async fn run_worker_rebuild_job_inner(
+    state: &AppState,
+    job_id: &str,
+    worker_id: &str,
+) -> Result<()> {
+    let progress = JobProgress::WorkerCreation(state.worker_creation_jobs.clone());
+    set_worker_creation_job_message(&state.worker_creation_jobs, job_id, "Stopping worker").await;
+    state
+        .workers
+        .stop_worker_process(worker_id)
+        .await
+        .context("failed to stop worker before rebuilding worktree")?;
+    sleep(Duration::from_millis(600)).await;
+
+    let worker = state
+        .workers
+        .get(worker_id)
+        .await
+        .ok_or_else(|| anyhow!("worker {worker_id} not found"))?;
+    recreate_worker_worktree(&progress, job_id, Path::new(&worker.work_dir)).await?;
+
+    set_worker_creation_job_message(&state.worker_creation_jobs, job_id, "Restarting worker").await;
+    let worker = state
+        .workers
+        .restart_worker_new_session(worker_id)
+        .await
+        .context("failed to restart worker after rebuilding worktree")?;
     complete_worker_creation_job(&state.worker_creation_jobs, job_id, worker).await;
     Ok(())
 }
