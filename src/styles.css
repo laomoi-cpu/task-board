@@ -743,6 +743,18 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+.event-inline-code {
+  display: inline-block;
+  border: 1px solid rgba(88, 166, 255, 0.28);
+  border-radius: 5px;
+  padding: 0 5px;
+  background: rgba(88, 166, 255, 0.12);
+  color: #a5d6ff;
+  font-family: var(--mono-font);
+  font-size: 0.94em;
+  line-height: 1.45;
+}
+
 .event-code-block {
   position: relative;
   margin: 7px 0;

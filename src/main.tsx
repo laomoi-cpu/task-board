@@ -970,12 +970,37 @@ function renderEventText(text: string) {
         </pre>
       );
     }
-    return (
-      <span className="event-text-fragment" key={`text-${index}`}>
-        {part.text}
-      </span>
-    );
+    return <React.Fragment key={`text-${index}`}>{renderInlineCode(part.text)}</React.Fragment>;
   });
+}
+
+function renderInlineCode(text: string) {
+  const parts: React.ReactNode[] = [];
+  const inlineCode = /`([^`\n]+)`/g;
+  let lastIndex = 0;
+  for (const match of text.matchAll(inlineCode)) {
+    if (match.index > lastIndex) {
+      parts.push(
+        <span className="event-text-fragment" key={`text-${lastIndex}`}>
+          {text.slice(lastIndex, match.index)}
+        </span>,
+      );
+    }
+    parts.push(
+      <code className="event-inline-code" key={`code-${match.index}`}>
+        {match[1]}
+      </code>,
+    );
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push(
+      <span className="event-text-fragment" key={`text-${lastIndex}`}>
+        {text.slice(lastIndex)}
+      </span>,
+    );
+  }
+  return parts.length ? parts : text;
 }
 
 function parseFencedBlocks(text: string): EventTextPart[] {
