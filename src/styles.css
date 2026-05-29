@@ -10,6 +10,12 @@
   text-rendering: optimizeLegibility;
 }
 
+html,
+body,
+#root {
+  height: 100%;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -18,6 +24,7 @@ body {
   margin: 0;
   min-width: 980px;
   min-height: 100vh;
+  overflow: hidden;
   background: #eef2f6;
 }
 
@@ -41,9 +48,10 @@ button:disabled {
   display: flex;
   flex-direction: column;
   width: min(1440px, 100%);
-  min-height: 100vh;
+  height: 100vh;
   margin: 0 auto;
-  padding: 22px;
+  padding: 22px 22px 110px;
+  overflow: hidden;
 }
 
 .topbar {
@@ -152,6 +160,7 @@ button:disabled {
   min-height: 0;
   height: 100%;
   padding: 18px;
+  overflow: auto;
 }
 
 .workspace-shell {
@@ -189,6 +198,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
 }
 
 .worker-workspace {
@@ -536,16 +546,21 @@ button:disabled {
 }
 
 .worker-taskbar {
+  position: fixed;
+  right: max(22px, calc((100vw - 1440px) / 2 + 22px));
+  bottom: 14px;
+  left: max(22px, calc((100vw - 1440px) / 2 + 22px));
+  z-index: 20;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: stretch;
   gap: 8px;
   height: 78px;
-  margin-top: 10px;
   border: 1px solid #cfd8e3;
   border-radius: 8px;
   padding: 8px;
   background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.18);
 }
 
 .taskbar-workers {
@@ -1085,10 +1100,12 @@ button:disabled {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
+  overscroll-behavior: contain;
 }
 
 .workspace-modal .terminal-controls {
   flex: 0 0 auto;
+  margin-top: 10px;
 }
 
 .event-line {
