@@ -37,5 +37,7 @@ Current API slice:
 - `GET /api/workers/:id/events`
 - `POST /api/workers/:id/send`
 - `POST /api/workers/:id/assign-task`
+- `POST /api/assignment-jobs`
+- `GET /api/assignment-jobs/:id`
 
-Worktree creation is intentionally not wired to `git_tools`. The endpoint currently rejects `createWorktree=true` until a Rust-native worktree backend is added.
+Worktree creation is handled by the backend assignment job flow. It uses local `git` commands directly, recreates only `C:\projects\mgame3` through `C:\projects\mgame6`, and bases worktree branches on the local `master` ref.

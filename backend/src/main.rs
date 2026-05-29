@@ -4,9 +4,9 @@ mod task_store;
 mod worker_store;
 mod workers;
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,18 +14,35 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+};
 use task_store::{TaskCreate, TaskPatch, TaskStore};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::RwLock,
+    time::{sleep, Duration},
+};
 use tower_http::cors::CorsLayer;
+use uuid::Uuid;
 use workers::{
     AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
     SetWorkerEffortRequest, SetWorkerModelRequest, TransferTaskRequest, WorkerManager,
 };
 
+const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
+const WORKTREE_BRANCH_PREFIX: &str = "worktree/";
+
 #[derive(Clone)]
 struct AppState {
     tasks: Arc<TaskStore>,
     workers: WorkerManager,
+    assignment_jobs: AssignmentJobs,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +56,46 @@ struct Health {
 #[serde(rename_all = "camelCase")]
 struct SessionQuery {
     work_dir: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct AssignmentJobs {
+    jobs: Arc<RwLock<HashMap<String, AssignmentJobSnapshot>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartAssignmentJobRequest {
+    worker_id: String,
+    task_id: Option<i64>,
+    brief: String,
+    detail: Option<String>,
+    create_worktree: bool,
+    #[serde(default)]
+    clear_context: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssignmentJobSnapshot {
+    job_id: String,
+    worker_id: String,
+    target: Option<String>,
+    create_worktree: bool,
+    clear_context: bool,
+    status: AssignmentJobStatus,
+    message: String,
+    log: Vec<String>,
+    result: Option<workers::AssignTaskResult>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AssignmentJobStatus {
+    Running,
+    Succeeded,
+    Failed,
 }
 
 #[derive(Debug)]
@@ -100,6 +157,7 @@ async fn main() -> Result<()> {
     let state = AppState {
         tasks: Arc::clone(&tasks),
         workers: WorkerManager::open(data_dir.join("workers.db"), tasks).await?,
+        assignment_jobs: AssignmentJobs::default(),
     };
 
     let app = Router::new()
@@ -112,6 +170,8 @@ async fn main() -> Result<()> {
         )
         .route("/api/tasks/:id/worker-events", get(task_worker_events))
         .route("/api/tasks/:id/transfer", post(transfer_task))
+        .route("/api/assignment-jobs", post(start_assignment_job))
+        .route("/api/assignment-jobs/:id", get(get_assignment_job))
         .route("/api/codex-sessions", get(list_codex_sessions))
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
@@ -212,7 +272,7 @@ async fn create_task(
 
 async fn get_task(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let task = state
         .tasks
@@ -223,7 +283,7 @@ async fn get_task(
 
 async fn update_task(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    AxumPath(id): AxumPath<i64>,
     Json(mut input): Json<TaskPatch>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(Some(session_id)) = input.session_id.as_ref() {
@@ -239,7 +299,7 @@ async fn update_task(
 
 async fn delete_task(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let deleted = state.tasks.delete(id)?;
     if deleted {
@@ -253,7 +313,7 @@ async fn delete_task(
 
 async fn task_worker_events(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if state.tasks.get(id)?.is_none() {
         return Err(ApiError::not_found(format!("task {id} not found")));
@@ -266,11 +326,77 @@ async fn task_worker_events(
 
 async fn transfer_task(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    AxumPath(id): AxumPath<i64>,
     Json(input): Json<TransferTaskRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let result = state.workers.transfer_task(id, input).await?;
     Ok(Json(json!({ "ok": true, "data": result })))
+}
+
+async fn start_assignment_job(
+    State(state): State<AppState>,
+    Json(input): Json<StartAssignmentJobRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if input.brief.trim().is_empty() {
+        return Err(ApiError::bad_request("brief is required"));
+    }
+    if state.workers.get(&input.worker_id).await.is_none() {
+        return Err(ApiError::not_found(format!(
+            "worker {} not found",
+            input.worker_id
+        )));
+    }
+
+    let target = if input.create_worktree {
+        let worker =
+            state.workers.get(&input.worker_id).await.ok_or_else(|| {
+                ApiError::not_found(format!("worker {} not found", input.worker_id))
+            })?;
+        Some(worktree_target_name(Path::new(&worker.work_dir))?)
+    } else {
+        None
+    };
+    let snapshot = AssignmentJobSnapshot {
+        job_id: Uuid::new_v4().to_string(),
+        worker_id: input.worker_id.clone(),
+        target,
+        create_worktree: input.create_worktree,
+        clear_context: input.clear_context,
+        status: AssignmentJobStatus::Running,
+        message: "Queued".to_string(),
+        log: Vec::new(),
+        result: None,
+        error: None,
+    };
+    state
+        .assignment_jobs
+        .jobs
+        .write()
+        .await
+        .insert(snapshot.job_id.clone(), snapshot.clone());
+
+    let state_for_job = state.clone();
+    let job_id = snapshot.job_id.clone();
+    tokio::spawn(async move {
+        run_assignment_job(state_for_job, job_id, input).await;
+    });
+
+    Ok(Json(json!({ "ok": true, "data": snapshot })))
+}
+
+async fn get_assignment_job(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let snapshot = state
+        .assignment_jobs
+        .jobs
+        .read()
+        .await
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| ApiError::not_found(format!("assignment job {id} not found")))?;
+    Ok(Json(json!({ "ok": true, "data": snapshot })))
 }
 
 async fn list_codex_sessions(
@@ -292,7 +418,7 @@ async fn list_workers(State(state): State<AppState>) -> Result<Json<serde_json::
 
 async fn get_worker(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state
         .workers
@@ -314,7 +440,7 @@ async fn create_worker(
 
 async fn delete_worker(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(json!({
         "ok": true,
@@ -324,7 +450,7 @@ async fn delete_worker(
 
 async fn worker_events(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(json!({
         "ok": true,
@@ -334,7 +460,7 @@ async fn worker_events(
 
 async fn worker_tasks(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     Ok(Json(json!({
         "ok": true,
@@ -344,7 +470,7 @@ async fn worker_tasks(
 
 async fn send_worker_message(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<SendWorkerMessage>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.workers.send(&id, input.text).await?;
@@ -353,7 +479,7 @@ async fn send_worker_message(
 
 async fn interrupt_worker(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.interrupt(&id).await?;
     Ok(Json(json!({ "ok": true, "data": worker })))
@@ -361,7 +487,7 @@ async fn interrupt_worker(
 
 async fn set_worker_model(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<SetWorkerModelRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.set_model(&id, input.model).await?;
@@ -370,7 +496,7 @@ async fn set_worker_model(
 
 async fn set_worker_effort(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<SetWorkerEffortRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.set_effort(&id, input.effort).await?;
@@ -379,7 +505,7 @@ async fn set_worker_effort(
 
 async fn resume_worker_session(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
     Json(input): Json<ResumeWorkerSessionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.resume_session(&id, input.session_id).await?;
@@ -388,7 +514,7 @@ async fn resume_worker_session(
 
 async fn open_worker_cmd(
     State(state): State<AppState>,
-    Path(id): Path<String>,
+    AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let result = state.workers.open_cmd(&id).await?;
     Ok(Json(json!({ "ok": true, "data": result })))
@@ -396,16 +522,332 @@ async fn open_worker_cmd(
 
 async fn assign_task(
     State(state): State<AppState>,
-    Path(worker_id): Path<String>,
+    AxumPath(worker_id): AxumPath<String>,
     Json(input): Json<AssignTaskRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if input.create_worktree {
         return Err(ApiError::bad_request(
-            "createWorktree is reserved for the Rust worktree backend and no longer calls git_tools",
+            "createWorktree assignments must use POST /api/assignment-jobs",
         ));
     }
     let result = state.workers.assign_task(&worker_id, input).await?;
     Ok(Json(json!({ "ok": true, "data": result })))
+}
+
+async fn run_assignment_job(state: AppState, job_id: String, input: StartAssignmentJobRequest) {
+    let result = run_assignment_job_inner(&state, &job_id, input).await;
+    if let Err(err) = result {
+        fail_assignment_job(&state.assignment_jobs, &job_id, err.to_string()).await;
+    }
+}
+
+async fn run_assignment_job_inner(
+    state: &AppState,
+    job_id: &str,
+    input: StartAssignmentJobRequest,
+) -> Result<()> {
+    if input.create_worktree {
+        set_assignment_job_message(&state.assignment_jobs, job_id, "Stopping worker").await;
+        state
+            .workers
+            .stop_worker_process(&input.worker_id)
+            .await
+            .context("failed to stop worker before recreating worktree")?;
+        sleep(Duration::from_millis(600)).await;
+
+        let worker = state
+            .workers
+            .get(&input.worker_id)
+            .await
+            .ok_or_else(|| anyhow!("worker {} not found", input.worker_id))?;
+        recreate_worker_worktree(&state.assignment_jobs, job_id, Path::new(&worker.work_dir))
+            .await?;
+
+        set_assignment_job_message(&state.assignment_jobs, job_id, "Restarting worker").await;
+        state
+            .workers
+            .restart_worker_new_session(&input.worker_id)
+            .await
+            .context("failed to restart worker after recreating worktree")?;
+    }
+
+    set_assignment_job_message(&state.assignment_jobs, job_id, "Assigning task").await;
+    let result = state
+        .workers
+        .assign_task(
+            &input.worker_id,
+            AssignTaskRequest {
+                task_id: input.task_id,
+                brief: input.brief,
+                detail: input.detail,
+                create_worktree: false,
+                clear_context: input.clear_context && !input.create_worktree,
+            },
+        )
+        .await?;
+    complete_assignment_job(&state.assignment_jobs, job_id, result).await;
+    Ok(())
+}
+
+async fn recreate_worker_worktree(
+    jobs: &AssignmentJobs,
+    job_id: &str,
+    work_dir: &Path,
+) -> Result<()> {
+    let target = ensure_safe_worktree_target(work_dir)?;
+    let repo = projects_root().join("mgame");
+    let branch_name = format!("{WORKTREE_BRANCH_PREFIX}{}", target.name);
+
+    run_git(jobs, job_id, &repo, &["rev-parse", "--git-dir"]).await?;
+    run_git(
+        jobs,
+        job_id,
+        &repo,
+        &["rev-parse", "--verify", "master^{commit}"],
+    )
+    .await?;
+
+    let worktrees = git_output(&repo, &["worktree", "list", "--porcelain"]).await?;
+    let registered = worktree_is_registered(&worktrees, &target.path);
+
+    if registered {
+        set_assignment_job_message(jobs, job_id, "Resetting registered worktree").await;
+        run_git(jobs, job_id, &target.path, &["reset", "--hard"]).await?;
+        run_git(jobs, job_id, &target.path, &["clean", "-fdx"]).await?;
+        run_git(
+            jobs,
+            job_id,
+            &target.path,
+            &["switch", "-C", &branch_name, "master"],
+        )
+        .await?;
+        run_git(jobs, job_id, &target.path, &["reset", "--hard", "master"]).await?;
+        run_git(jobs, job_id, &target.path, &["clean", "-fdx"]).await?;
+    } else {
+        if target.path.exists() {
+            set_assignment_job_message(jobs, job_id, "Emptying unregistered worktree directory")
+                .await;
+            empty_directory(&target.path)?;
+        }
+        set_assignment_job_message(jobs, job_id, "Creating worktree from local master").await;
+        run_git(jobs, job_id, &repo, &["worktree", "prune"]).await?;
+        let target_arg = target.path.display().to_string();
+        run_git(
+            jobs,
+            job_id,
+            &repo,
+            &["worktree", "add", "-B", &branch_name, &target_arg, "master"],
+        )
+        .await?;
+    }
+
+    set_assignment_job_message(jobs, job_id, "Worktree ready").await;
+    Ok(())
+}
+
+#[derive(Debug)]
+struct SafeWorktreeTarget {
+    path: PathBuf,
+    name: String,
+}
+
+fn ensure_safe_worktree_target(work_dir: &Path) -> Result<SafeWorktreeTarget> {
+    let projects = projects_root();
+    let path = work_dir
+        .canonicalize()
+        .unwrap_or_else(|_| work_dir.to_path_buf());
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| anyhow!("invalid worktree path: {}", work_dir.display()))?
+        .to_string();
+    if !ALLOWED_WORKTREES.contains(&name.as_str()) {
+        return Err(anyhow!(
+            "refusing worktree target {name}; allowed targets are {}",
+            ALLOWED_WORKTREES.join(", ")
+        ));
+    }
+    let parent = path.parent().ok_or_else(|| {
+        anyhow!(
+            "worktree target has no parent directory: {}",
+            path.display()
+        )
+    })?;
+    if normalize_path(parent) != normalize_path(&projects) {
+        return Err(anyhow!(
+            "refusing worktree target outside {}: {}",
+            projects.display(),
+            path.display()
+        ));
+    }
+    if normalize_path(&path) == normalize_path(&projects.join("mgame")) {
+        return Err(anyhow!(
+            "refusing to recreate main repo: {}",
+            path.display()
+        ));
+    }
+    Ok(SafeWorktreeTarget { path, name })
+}
+
+fn worktree_target_name(work_dir: &Path) -> Result<String, ApiError> {
+    ensure_safe_worktree_target(work_dir)
+        .map(|target| target.name)
+        .map_err(|err| ApiError::bad_request(err.to_string()))
+}
+
+fn projects_root() -> PathBuf {
+    PathBuf::from(r"C:\projects")
+}
+
+fn normalize_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+fn worktree_is_registered(porcelain: &str, target: &Path) -> bool {
+    let target = normalize_path(target);
+    porcelain.lines().any(|line| {
+        line.strip_prefix("worktree ")
+            .map(PathBuf::from)
+            .is_some_and(|path| normalize_path(&path) == target)
+    })
+}
+
+fn empty_directory(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        return Err(anyhow!(
+            "refusing to empty non-directory: {}",
+            path.display()
+        ));
+    }
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let child = entry.path();
+        if child.is_dir() && !child.is_symlink() {
+            std::fs::remove_dir_all(&child)
+                .with_context(|| format!("failed to remove {}", child.display()))?;
+        } else {
+            std::fs::remove_file(&child)
+                .with_context(|| format!("failed to remove {}", child.display()))?;
+        }
+    }
+    Ok(())
+}
+
+async fn run_git(jobs: &AssignmentJobs, job_id: &str, repo: &Path, args: &[&str]) -> Result<()> {
+    append_assignment_job_log(
+        jobs,
+        job_id,
+        format!("+ git -C {} {}", repo.display(), args.join(" ")),
+    )
+    .await;
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("failed to spawn git {}", args.join(" ")))?;
+    let mut readers = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        readers.push(tokio::spawn(read_process_lines(
+            jobs.clone(),
+            job_id.to_string(),
+            stdout,
+        )));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        readers.push(tokio::spawn(read_process_lines(
+            jobs.clone(),
+            job_id.to_string(),
+            stderr,
+        )));
+    }
+    let status = child.wait().await?;
+    for reader in readers {
+        let _ = reader.await;
+    }
+    if !status.success() {
+        return Err(anyhow!("git {} exited with {status}", args.join(" ")));
+    }
+    Ok(())
+}
+
+async fn git_output(repo: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .await
+        .with_context(|| format!("failed to run git {}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(anyhow!(
+            "git {} exited with {}: {}",
+            args.join(" "),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+async fn read_process_lines(
+    jobs: AssignmentJobs,
+    job_id: String,
+    stream: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+) {
+    let mut lines = BufReader::new(stream).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        append_assignment_job_log(&jobs, &job_id, line).await;
+    }
+}
+
+async fn set_assignment_job_message(
+    jobs: &AssignmentJobs,
+    job_id: &str,
+    message: impl Into<String>,
+) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.message = message.into();
+    }
+}
+
+async fn append_assignment_job_log(jobs: &AssignmentJobs, job_id: &str, line: impl Into<String>) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.log.push(line.into());
+        if job.log.len() > 400 {
+            let remove_count = job.log.len() - 400;
+            job.log.drain(0..remove_count);
+        }
+    }
+}
+
+async fn complete_assignment_job(
+    jobs: &AssignmentJobs,
+    job_id: &str,
+    result: workers::AssignTaskResult,
+) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.status = AssignmentJobStatus::Succeeded;
+        job.message = "Completed".to_string();
+        job.result = Some(result);
+    }
+}
+
+async fn fail_assignment_job(jobs: &AssignmentJobs, job_id: &str, error: String) {
+    let mut jobs = jobs.jobs.write().await;
+    if let Some(job) = jobs.get_mut(job_id) {
+        job.status = AssignmentJobStatus::Failed;
+        job.message = "Failed".to_string();
+        job.error = Some(error.clone());
+        job.log.push(format!("ERROR: {error}"));
+    }
 }
 
 fn task_api_base_url() -> String {

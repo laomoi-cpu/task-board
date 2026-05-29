@@ -75,7 +75,7 @@ pub struct TransferTaskRequest {
     pub description: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignTaskResult {
     pub task_id: i64,
@@ -321,6 +321,14 @@ impl WorkerManager {
         worker_id: &str,
         input: AssignTaskRequest,
     ) -> Result<AssignTaskResult> {
+        if input.create_worktree {
+            return Err(anyhow!(
+                "createWorktree must be handled by the async assignment job"
+            ));
+        }
+        if input.clear_context {
+            self.restart_worker_new_session(worker_id).await?;
+        }
         let worker = self
             .workers
             .read()
@@ -328,16 +336,6 @@ impl WorkerManager {
             .get(worker_id)
             .cloned()
             .ok_or_else(|| anyhow!("worker {worker_id} not found"))?;
-        if input.clear_context {
-            return Err(anyhow!(
-                "clearContext is reserved for a future new-thread implementation"
-            ));
-        }
-        if input.create_worktree {
-            return Err(anyhow!(
-                "createWorktree is reserved for a future built-in worktree implementation"
-            ));
-        }
 
         let old_task = if let Some(task_id) = input.task_id {
             self.tasks.get(task_id)?
@@ -461,6 +459,52 @@ impl WorkerManager {
             worker_id: input.worker_id,
             sent: true,
         })
+    }
+
+    pub async fn stop_worker_process(&self, id: &str) -> Result<()> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        worker.codex().stop();
+        Ok(())
+    }
+
+    pub async fn restart_worker_new_session(&self, id: &str) -> Result<WorkerSnapshot> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        let current = worker.codex();
+        let work_dir = PathBuf::from(current.cwd());
+        let model = current.model();
+        let effort = current.effort();
+        current.stop();
+        drop(current);
+
+        let codex = CodexAppServer::start(work_dir, None, None, model, effort).await?;
+        {
+            let mut handle = worker.codex.write().unwrap();
+            *handle = codex;
+        }
+        *worker.session_path.write().unwrap() = None;
+        let snapshot = worker.snapshot();
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
+            model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
+        })?;
+        Ok(snapshot)
     }
 
     async fn restore(&self) -> Result<()> {

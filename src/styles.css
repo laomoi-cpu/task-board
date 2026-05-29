@@ -560,6 +560,42 @@ button:disabled {
   color: #17202a;
 }
 
+.job-progress {
+  display: grid;
+  gap: 12px;
+}
+
+.job-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #344256;
+}
+
+.job-status.succeeded {
+  color: #0f766e;
+}
+
+.job-status.failed {
+  color: #b4232b;
+}
+
+.job-log {
+  min-height: 280px;
+  max-height: min(520px, 55vh);
+  overflow: auto;
+  margin: 0;
+  border: 1px solid #1f2937;
+  border-radius: 8px;
+  padding: 12px;
+  background: #070b11;
+  color: #d6deeb;
+  font-family: var(--mono-font);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
 .primary-button {
   border-color: #0f9f7a !important;
   background: #0f9f7a !important;

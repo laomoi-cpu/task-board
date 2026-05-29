@@ -83,6 +83,25 @@ type ComposerAttachment = {
   source: "paste" | "drop";
 };
 
+type AssignmentJobStatus = "running" | "succeeded" | "failed";
+
+type AssignmentJob = {
+  jobId: string;
+  workerId: string;
+  target?: string | null;
+  createWorktree: boolean;
+  clearContext: boolean;
+  status: AssignmentJobStatus;
+  message: string;
+  log: string[];
+  result?: {
+    taskId: number;
+    workerId: string;
+    sent: boolean;
+  } | null;
+  error?: string | null;
+};
+
 type CodexSession = {
   sessionId: string;
   cwd: string;
@@ -463,6 +482,34 @@ function TaskDialog({
   const [clearContext, setClearContext] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [assignmentJob, setAssignmentJob] = React.useState<AssignmentJob | null>(null);
+
+  React.useEffect(() => {
+    if (!assignmentJob || assignmentJob.status !== "running") return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await api<AssignmentJob>(`/assignment-jobs/${assignmentJob.jobId}`);
+        if (cancelled) return;
+        setAssignmentJob(next);
+        if (next.status !== "running") {
+          setSaving(false);
+          if (next.status === "succeeded") onDone();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSaving(false);
+          setError(String(err));
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [assignmentJob?.jobId, assignmentJob?.status, onDone]);
 
   async function saveDraft() {
     if (!brief.trim()) return;
@@ -505,6 +552,22 @@ function TaskDialog({
     if (!brief.trim() || !workerId) return;
     setSaving(true);
     try {
+      if (createWorktree) {
+        const job = await api<AssignmentJob>("/assignment-jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            workerId,
+            taskId: task?.id ?? null,
+            brief,
+            detail: detail || null,
+            createWorktree,
+            clearContext,
+          }),
+        });
+        setAssignmentJob(job);
+        setError("");
+        return;
+      }
       await api(`/workers/${workerId}/assign-task`, {
         method: "POST",
         body: JSON.stringify({
@@ -525,24 +588,25 @@ function TaskDialog({
   }
 
   return (
+    <>
     <Modal
       title={task ? `编辑 TASK-${task.id}` : "添加任务"}
       subtitle="不选择 worker 时保存为草稿；选择 worker 后会立即分配"
-      onClose={onClose}
+      onClose={assignmentJob?.status === "running" ? () => {} : onClose}
     >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="form-grid">
         <label>
           <span>任务摘要</span>
-          <input value={brief} onChange={(event) => setBrief(event.target.value)} autoFocus />
+          <input value={brief} onChange={(event) => setBrief(event.target.value)} autoFocus disabled={saving} />
         </label>
         <label>
           <span>详细描述</span>
-          <textarea value={detail} onChange={(event) => setDetail(event.target.value)} rows={6} />
+          <textarea value={detail} onChange={(event) => setDetail(event.target.value)} rows={6} disabled={saving} />
         </label>
         <label>
           <span>Worker</span>
-          <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
+          <select value={workerId} onChange={(event) => setWorkerId(event.target.value)} disabled={saving}>
             <option value="">无 worker - 保存草稿</option>
             {workers.map((worker) => (
               <option value={worker.id} key={worker.id}>
@@ -554,23 +618,58 @@ function TaskDialog({
         {workerId ? (
           <>
             <label className="inline-check">
-              <input type="checkbox" checked={createWorktree} onChange={(event) => setCreateWorktree(event.target.checked)} />
+              <input type="checkbox" checked={createWorktree} onChange={(event) => setCreateWorktree(event.target.checked)} disabled={saving} />
               <span>同时创建新 worktree</span>
             </label>
             <label className="inline-check">
-              <input type="checkbox" checked={clearContext} onChange={(event) => setClearContext(event.target.checked)} />
+              <input type="checkbox" checked={clearContext} onChange={(event) => setClearContext(event.target.checked)} disabled={saving} />
               <span>clear 上下文后执行</span>
             </label>
           </>
         ) : null}
       </div>
       <DialogActions>
-        <button onClick={onClose}>取消</button>
+        <button onClick={onClose} disabled={saving}>取消</button>
         <button disabled={saving || !brief.trim()} onClick={() => void saveDraft()}>
           存草稿
         </button>
         <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
           {saving ? "处理中" : "分配"}
+        </button>
+      </DialogActions>
+    </Modal>
+    {assignmentJob ? (
+      <AssignmentProgressDialog
+        job={assignmentJob}
+        onClose={() => {
+          if (assignmentJob.status === "succeeded") onClose();
+          else setAssignmentJob(null);
+        }}
+      />
+    ) : null}
+    </>
+  );
+}
+
+function AssignmentProgressDialog({ job, onClose }: { job: AssignmentJob; onClose: () => void }) {
+  const running = job.status === "running";
+  return (
+    <Modal
+      title="创建 worktree"
+      subtitle={`${job.target || "worktree"} · ${job.message}`}
+      onClose={running ? () => {} : onClose}
+    >
+      {job.error ? <StateBand icon={<AlertTriangle size={16} />} text={job.error} tone="error" /> : null}
+      <div className="job-progress">
+        <div className={`job-status ${job.status}`}>
+          <StatusDot status={running ? "working" : job.status === "succeeded" ? "idle" : "attention"} />
+          <strong>{job.message}</strong>
+        </div>
+        <pre className="job-log">{job.log.length ? job.log.join("\n") : "Waiting for backend..."}</pre>
+      </div>
+      <DialogActions>
+        <button onClick={onClose} disabled={running}>
+          {job.status === "succeeded" ? "完成" : "关闭"}
         </button>
       </DialogActions>
     </Modal>
