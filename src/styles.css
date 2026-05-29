@@ -1506,3 +1506,286 @@ button:disabled {
 .composer-actions button {
   min-height: 36px;
 }
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.qr-panel {
+  display: grid;
+  place-items: center;
+  min-height: 320px;
+  border: 1px solid #d6dde7;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.qr-panel img {
+  width: 280px;
+  height: 280px;
+}
+
+.qr-placeholder {
+  color: #647386;
+  font-weight: 750;
+}
+
+.settings-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-fields label {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-fields span {
+  color: #46566b;
+  font-size: 12px;
+  font-weight: 760;
+}
+
+.settings-fields input,
+.settings-fields select {
+  min-width: 0;
+  height: 38px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: #ffffff;
+  color: #17202a;
+}
+
+.mobile-pairing-shell {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 18px;
+  background: #101418;
+}
+
+.mobile-pairing-card {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 420px);
+  border: 1px solid #2b3441;
+  border-radius: 8px;
+  padding: 14px;
+  background: #171d24;
+  color: #d8dee9;
+}
+
+.mobile-pairing-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-pairing-title h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.qr-video {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border: 1px solid #3c4654;
+  border-radius: 8px;
+  background: #050709;
+  object-fit: cover;
+}
+
+.scan-status {
+  color: #9fb0c3;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.mobile-pairing-card textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid #3c4654;
+  border-radius: 7px;
+  padding: 9px 10px;
+  background: #0f141a;
+  color: #d8dee9;
+}
+
+@media (max-width: 700px) and (orientation: portrait) {
+  body {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .app-shell {
+    width: 100%;
+    padding: 6px 6px 72px;
+  }
+
+  .workspace-shell {
+    min-height: 0;
+  }
+
+  .task-manager-header {
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .task-manager-header h1 {
+    font-size: 18px;
+  }
+
+  .task-manager-header p {
+    max-width: 38vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .top-actions {
+    gap: 5px;
+  }
+
+  .metric {
+    display: none;
+  }
+
+  .icon-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .task-lanes {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .task-card {
+    min-height: 0;
+  }
+
+  .worker-taskbar {
+    right: 6px;
+    bottom: 6px;
+    left: 6px;
+    grid-template-columns: auto minmax(0, 1fr);
+    height: 60px;
+    gap: 5px;
+    padding: 5px;
+  }
+
+  .taskbar-tab,
+  .taskbar-add-worker {
+    min-width: 112px;
+    max-width: 140px;
+    height: 48px;
+    padding: 5px 7px;
+  }
+
+  .task-manager-tab {
+    min-width: 56px;
+  }
+
+  .task-manager-tab span {
+    display: none;
+  }
+
+  .taskbar-worker-name {
+    font-size: 12px;
+  }
+
+  .taskbar-task-name {
+    font-size: 10px;
+  }
+
+  .workspace-modal {
+    border-radius: 0;
+  }
+
+  .modal-header {
+    min-height: 40px;
+    padding: 5px 7px;
+  }
+
+  .modal-heading p {
+    display: none;
+  }
+
+  .modal-actions,
+  .modal-action-row {
+    gap: 4px;
+  }
+
+  .header-status-pill {
+    display: none;
+  }
+
+  .worker-events {
+    font-size: 15px;
+    line-height: 1.62;
+  }
+
+  .event-line {
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 7px;
+    padding: 6px 8px;
+  }
+
+  .terminal-controls {
+    grid-template-columns: 1fr auto;
+    gap: 5px;
+  }
+
+  .composer-settings {
+    grid-column: 1 / -1;
+    grid-template-columns: 1fr 96px;
+    gap: 5px;
+  }
+
+  .composer-input {
+    min-height: 56px;
+    font-size: 15px;
+  }
+
+  .composer-actions {
+    min-width: 72px;
+  }
+
+  .modal {
+    width: calc(100vw - 14px);
+    max-height: calc(100vh - 14px);
+  }
+
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .qr-panel {
+    min-height: 220px;
+  }
+
+  .qr-panel img {
+    width: 210px;
+    height: 210px;
+  }
+}
+
+@media (orientation: landscape) and (max-width: 900px) {
+  body::before {
+    content: "请竖屏使用";
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: grid;
+    place-items: center;
+    background: #101418;
+    color: #d8dee9;
+    font-size: 20px;
+    font-weight: 800;
+  }
+}

@@ -6,8 +6,9 @@ mod workers;
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path as AxumPath, Query, Request, State},
+    http::{header, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
@@ -45,6 +46,8 @@ struct AppState {
     workers: WorkerManager,
     assignment_jobs: AssignmentJobs,
     worker_creation_jobs: WorkerCreationJobs,
+    api_token: Arc<String>,
+    bind_addr: SocketAddr,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,6 +55,15 @@ struct AppState {
 struct Health {
     ok: bool,
     service: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingInfo {
+    base_url: String,
+    urls: Vec<String>,
+    token: String,
+    token_required_for_remote: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,21 +198,28 @@ impl From<anyhow::Error> for ApiError {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let addr: SocketAddr = std::env::var("TASK_BOARD_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8788".to_string())
+        .parse()?;
     let data_dir = std::env::var_os("TASK_BOARD_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("data"));
     std::fs::create_dir_all(&data_dir)?;
 
     let tasks = Arc::new(TaskStore::open(data_dir.join("task_board.db"))?);
+    let api_token = Arc::new(Uuid::new_v4().to_string());
     let state = AppState {
         tasks: Arc::clone(&tasks),
         workers: WorkerManager::open(data_dir.join("workers.db"), tasks).await?,
         assignment_jobs: AssignmentJobs::default(),
         worker_creation_jobs: WorkerCreationJobs::default(),
+        api_token: Arc::clone(&api_token),
+        bind_addr: addr,
     };
 
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/api/pairing", get(pairing))
         .route("/api/task-api", get(task_api))
         .route("/api/tasks", get(list_tasks).post(create_task))
         .route(
@@ -238,15 +257,17 @@ async fn main() -> Result<()> {
             post(resume_worker_session),
         )
         .route("/api/workers/:id/assign-task", post(assign_task))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_remote_token,
+        ))
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let addr: SocketAddr = std::env::var("TASK_BOARD_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8788".to_string())
-        .parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("task-board-backend listening on http://{addr}");
-    axum::serve(listener, app).await?;
+    eprintln!("task-board-backend remote API token: {}", api_token);
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
@@ -255,6 +276,71 @@ async fn health() -> Json<Health> {
         ok: true,
         service: "task-board-backend",
     })
+}
+
+async fn pairing(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let urls = pairing_urls(state.bind_addr);
+    let base_url = urls
+        .first()
+        .cloned()
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/api", state.bind_addr.port()));
+    Json(json!({
+        "ok": true,
+        "data": PairingInfo {
+            base_url,
+            urls,
+            token: state.api_token.as_ref().clone(),
+            token_required_for_remote: true,
+        },
+    }))
+}
+
+async fn require_remote_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::OPTIONS || request_is_loopback(&request) {
+        return next.run(request).await;
+    }
+
+    if request_has_token(&request, state.api_token.as_ref()) {
+        return next.run(request).await;
+    }
+
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "ok": false,
+            "error": "missing or invalid Task Board API token",
+        })),
+    )
+        .into_response()
+}
+
+fn request_is_loopback(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().is_loopback())
+        .unwrap_or(false)
+}
+
+fn request_has_token(request: &Request, token: &str) -> bool {
+    let header_token = request
+        .headers()
+        .get("x-task-board-token")
+        .and_then(|value| value.to_str().ok());
+    if header_token == Some(token) {
+        return true;
+    }
+
+    request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|value| value == token)
 }
 
 async fn task_api() -> Json<serde_json::Value> {
@@ -1252,8 +1338,47 @@ mod tests {
 }
 
 fn task_api_base_url() -> String {
-    let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
-    format!("http://{addr}")
+    let addr = std::env::var("TASK_BOARD_ADDR").unwrap_or_else(|_| "0.0.0.0:8788".to_string());
+    let socket = addr.parse::<SocketAddr>().ok();
+    let host = socket
+        .and_then(|socket| {
+            if socket.ip().is_unspecified() {
+                preferred_lan_ip().map(|ip| format!("{ip}:{}", socket.port()))
+            } else {
+                Some(socket.to_string())
+            }
+        })
+        .unwrap_or(addr);
+    format!("http://{host}")
+}
+
+fn pairing_urls(bind_addr: SocketAddr) -> Vec<String> {
+    let port = bind_addr.port();
+    let mut hosts = Vec::new();
+    if bind_addr.ip().is_unspecified() {
+        if let Some(ip) = preferred_lan_ip() {
+            hosts.push(ip);
+        }
+        hosts.push(IpAddr::from([127, 0, 0, 1]));
+    } else {
+        hosts.push(bind_addr.ip());
+    }
+    hosts.dedup();
+    hosts
+        .into_iter()
+        .map(|ip| format!("http://{ip}:{port}/api"))
+        .collect()
+}
+
+fn preferred_lan_ip() -> Option<IpAddr> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_loopback() {
+        None
+    } else {
+        Some(ip)
+    }
 }
 
 fn attach_worker_id_from_session(

@@ -11,6 +11,7 @@ use std::sync::{
     mpsc, Arc, Mutex,
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(not(mobile))]
 use tauri::Manager;
 
 const TASKTODO_PATH: &str = "../tasktodo/tasktodo.py";
@@ -21,7 +22,8 @@ const ECODEX_PATH: &str = "../ecodex/target/debug/ecodex.exe";
 const COMPLETED_STATUS: &str = "已完成";
 const ALLOWED_WORKTREES: &[&str] = &["mgame3", "mgame4", "mgame5", "mgame6"];
 const CODEX_APP_SERVER_LAB_CWD: &str = r"C:\projects\mgame";
-const TASK_BOARD_BACKEND_ADDRS: &[&str] = &["127.0.0.1:8788", "127.0.0.1:8789"];
+#[cfg(not(mobile))]
+const TASK_BOARD_BACKEND_ADDRS: &[&str] = &["0.0.0.0:8788", "0.0.0.0:8789"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
@@ -1946,10 +1948,12 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
+#[cfg(not(mobile))]
 struct BackendProcess {
     child: Mutex<Option<Child>>,
 }
 
+#[cfg(not(mobile))]
 impl Drop for BackendProcess {
     fn drop(&mut self) {
         if let Ok(mut child) = self.child.lock() {
@@ -1960,11 +1964,17 @@ impl Drop for BackendProcess {
     }
 }
 
+#[cfg(not(mobile))]
 fn backend_is_ready(addr: &str) -> bool {
     let Ok(addr) = addr.parse::<SocketAddr>() else {
         return false;
     };
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+    let connect_addr = if addr.ip().is_unspecified() {
+        SocketAddr::from(([127, 0, 0, 1], addr.port()))
+    } else {
+        addr
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&connect_addr, Duration::from_millis(250)) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
@@ -1980,6 +1990,7 @@ fn backend_is_ready(addr: &str) -> bool {
         && response.starts_with("HTTP/1.1 200")
 }
 
+#[cfg(not(mobile))]
 fn start_task_board_backend() -> Option<BackendProcess> {
     if TASK_BOARD_BACKEND_ADDRS
         .iter()
@@ -1990,10 +2001,15 @@ fn start_task_board_backend() -> Option<BackendProcess> {
     let addr = TASK_BOARD_BACKEND_ADDRS
         .iter()
         .find(|addr| {
-            addr.parse::<SocketAddr>()
-                .ok()
-                .and_then(|socket| TcpStream::connect_timeout(&socket, Duration::from_millis(100)).err())
-                .is_some()
+            let Some(socket) = addr.parse::<SocketAddr>().ok() else {
+                return false;
+            };
+            let connect_addr = if socket.ip().is_unspecified() {
+                SocketAddr::from(([127, 0, 0, 1], socket.port()))
+            } else {
+                socket
+            };
+            TcpStream::connect_timeout(&connect_addr, Duration::from_millis(100)).is_err()
         })
         .copied()
         .unwrap_or(TASK_BOARD_BACKEND_ADDRS[0]);
@@ -2141,9 +2157,10 @@ fn sanitize_attachment_file_name(value: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
-        .setup(|app| {
+        .setup(|_app| {
+            #[cfg(not(mobile))]
             if let Some(backend) = start_task_board_backend() {
-                app.manage(backend);
+                _app.manage(backend);
             }
             Ok(())
         })

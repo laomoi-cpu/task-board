@@ -1,6 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { BrowserQRCodeReader, type IScannerControls } from "@zxing/browser";
+import QRCode from "qrcode";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -19,6 +21,8 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Settings,
+  Smartphone,
   SquareTerminal,
   Trash2,
   Wrench,
@@ -129,11 +133,25 @@ type CodexSession = {
   modifiedMs: number;
 };
 
+type PairingInfo = {
+  baseUrl: string;
+  urls: string[];
+  token: string;
+  tokenRequiredForRemote: boolean;
+};
+
+type PairingConfig = {
+  baseUrl: string;
+  token: string;
+};
+
 const importMeta = import.meta as unknown as { env?: { VITE_TASK_BOARD_API?: string } };
+const PAIRING_STORAGE_KEY = "task-board.mobilePairing";
 const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
   ? [importMeta.env.VITE_TASK_BOARD_API]
   : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
-let activeApiBase = API_BASES[0];
+let activePairingConfig = loadPairingConfig();
+let activeApiBase = activePairingConfig?.baseUrl ?? API_BASES[0];
 const REFRESH_MS = 30000;
 const DEFAULT_WORK_DIR = "C:\\projects\\mgame";
 const DEFAULT_CODEX_MODEL = "gpt-5.5";
@@ -150,7 +168,13 @@ const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
 class ApiResponseError extends Error {}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
+  const pairingConfig = loadPairingConfig();
+  if (pairingConfig && pairingConfig.baseUrl !== activeApiBase) {
+    activePairingConfig = pairingConfig;
+    activeApiBase = pairingConfig.baseUrl;
+  }
+  const localCandidates = pairingConfig ? [pairingConfig.baseUrl] : API_BASES;
+  const candidates = [activeApiBase, ...localCandidates.filter((base) => base !== activeApiBase)];
   let lastError: unknown = null;
   const timeoutMs = requestTimeoutMs(path, init);
   for (const base of candidates) {
@@ -158,7 +182,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`${base}${path}`, {
-        headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+        headers: apiHeaders(init?.headers),
         signal: controller.signal,
         ...init,
       });
@@ -183,6 +207,82 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+function apiHeaders(headers?: HeadersInit): HeadersInit {
+  const next = new Headers(headers);
+  if (!next.has("content-type")) {
+    next.set("content-type", "application/json");
+  }
+  const token = loadPairingConfig()?.token || activePairingConfig?.token || "";
+  if (token) {
+    next.set("x-task-board-token", token);
+    next.set("authorization", `Bearer ${token}`);
+  }
+  return next;
+}
+
+function loadPairingConfig(): PairingConfig | null {
+  try {
+    const raw = window.localStorage.getItem(PAIRING_STORAGE_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<PairingConfig>;
+    if (!value.baseUrl || !value.token) return null;
+    return { baseUrl: normalizeApiBase(value.baseUrl), token: value.token };
+  } catch {
+    return null;
+  }
+}
+
+function savePairingConfig(config: PairingConfig) {
+  const normalized = { baseUrl: normalizeApiBase(config.baseUrl), token: config.token };
+  window.localStorage.setItem(PAIRING_STORAGE_KEY, JSON.stringify(normalized));
+  activePairingConfig = normalized;
+  activeApiBase = normalized.baseUrl;
+}
+
+function clearPairingConfig() {
+  window.localStorage.removeItem(PAIRING_STORAGE_KEY);
+  activePairingConfig = null;
+  activeApiBase = API_BASES[0];
+}
+
+function normalizeApiBase(value: string) {
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (!trimmed) return trimmed;
+  return trimmed.endsWith("/api") ? trimmed : `${trimmed}/api`;
+}
+
+function isMobileClient() {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+function parsePairingPayload(raw: string): PairingConfig {
+  const text = raw.trim();
+  try {
+    const value = JSON.parse(text) as Partial<PairingConfig> & { url?: string; api?: string };
+    const baseUrl = value.baseUrl || value.url || value.api || "";
+    const token = value.token || "";
+    if (baseUrl && token) {
+      return { baseUrl: normalizeApiBase(baseUrl), token };
+    }
+  } catch {
+    // Fall through to URL parsing.
+  }
+
+  const url = new URL(text);
+  const token = url.searchParams.get("token") || "";
+  if (!token) throw new Error("二维码缺少 token");
+  url.searchParams.delete("token");
+  return { baseUrl: normalizeApiBase(url.toString()), token };
+}
+
+function pairingPayload(info: PairingInfo, baseUrl: string) {
+  return JSON.stringify({
+    type: "task-board-pairing",
+    baseUrl,
+    token: info.token,
+  });
 }
 
 async function openCodexResumeCmd(worker: Worker) {
@@ -278,7 +378,22 @@ function requestTimeoutMs(path: string, init?: RequestInit) {
   return 5000;
 }
 
-function App() {
+function Root() {
+  const [paired, setPaired] = React.useState(() => !isMobileClient() || Boolean(loadPairingConfig()));
+  if (!paired) {
+    return (
+      <MobilePairingScreen
+        onPaired={(config) => {
+          savePairingConfig(config);
+          setPaired(true);
+        }}
+      />
+    );
+  }
+  return <App onResetPairing={() => setPaired(false)} />;
+}
+
+function App({ onResetPairing }: { onResetPairing?: () => void }) {
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [workers, setWorkers] = React.useState<Worker[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -289,6 +404,7 @@ function App() {
   const [editingTask, setEditingTask] = React.useState<Task | null>(null);
   const [nextStepTask, setNextStepTask] = React.useState<Task | null>(null);
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
+  const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [activeView, setActiveView] = React.useState("tasks");
 
   const load = React.useCallback(async (initial = false) => {
@@ -354,6 +470,9 @@ function App() {
                 </button>
                 <button className="icon-button" onClick={() => setWorkerDialogOpen(true)} title="添加 worker">
                   <Bot size={18} />
+                </button>
+                <button className="icon-button" onClick={() => setSettingsOpen(true)} title="设置">
+                  <Settings size={18} />
                 </button>
                 <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
                   <RefreshCw size={18} className={refreshing ? "spin" : ""} />
@@ -446,6 +565,7 @@ function App() {
         />
       ) : null}
       {workerDialogOpen ? <WorkerDialog onClose={() => setWorkerDialogOpen(false)} onDone={() => void load(false)} /> : null}
+      {settingsOpen ? <SettingsDialog onClose={() => setSettingsOpen(false)} onResetPairing={onResetPairing} /> : null}
       {nextStepTask ? (
         <TaskNextStepDialog
           task={nextStepTask}
@@ -470,6 +590,162 @@ function App() {
     setEditingTask(task);
     setTaskDialogOpen(true);
   }
+}
+
+function SettingsDialog({ onClose, onResetPairing }: { onClose: () => void; onResetPairing?: () => void }) {
+  const [pairing, setPairing] = React.useState<PairingInfo | null>(null);
+  const [selectedUrl, setSelectedUrl] = React.useState("");
+  const [qrUrl, setQrUrl] = React.useState("");
+  const [error, setError] = React.useState("");
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const info = await api<PairingInfo>("/pairing");
+        if (cancelled) return;
+        setPairing(info);
+        setSelectedUrl(info.baseUrl);
+        setError("");
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!pairing || !selectedUrl) return;
+    let cancelled = false;
+    void QRCode.toDataURL(pairingPayload(pairing, selectedUrl), {
+      margin: 1,
+      width: 280,
+      color: { dark: "#111827", light: "#ffffff" },
+    }).then((url) => {
+      if (!cancelled) setQrUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pairing, selectedUrl]);
+
+  return (
+    <Modal title="设置" subtitle="手机端配对" onClose={onClose}>
+      {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+      <div className="settings-grid">
+        <div className="qr-panel">
+          {qrUrl ? <img src={qrUrl} alt="Task Board HTTP QR" /> : <div className="qr-placeholder">Loading QR</div>}
+        </div>
+        <div className="settings-fields">
+          <label>
+            <span>HTTP 地址</span>
+            <select value={selectedUrl} onChange={(event) => setSelectedUrl(event.target.value)}>
+              {(pairing?.urls ?? []).map((url) => (
+                <option value={url} key={url}>
+                  {url}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span>API Token</span>
+            <input value={pairing?.token ?? ""} readOnly />
+          </label>
+          {isMobileClient() ? (
+            <button
+              className="secondary-button"
+              onClick={() => {
+                clearPairingConfig();
+                onClose();
+                onResetPairing?.();
+              }}
+            >
+              重新扫码
+            </button>
+          ) : null}
+        </div>
+      </div>
+      <DialogActions>
+        <button className="primary-button" onClick={onClose}>关闭</button>
+      </DialogActions>
+    </Modal>
+  );
+}
+
+function MobilePairingScreen({ onPaired }: { onPaired: (config: PairingConfig) => void }) {
+  const videoRef = React.useRef<HTMLVideoElement | null>(null);
+  const controlsRef = React.useRef<IScannerControls | null>(null);
+  const [manual, setManual] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [scanning, setScanning] = React.useState(false);
+
+  const acceptPayload = React.useCallback(
+    async (raw: string) => {
+      try {
+        const config = parsePairingPayload(raw);
+        savePairingConfig(config);
+        activeApiBase = config.baseUrl;
+        await api("/health");
+        controlsRef.current?.stop();
+        onPaired(config);
+      } catch (err) {
+        setError(String(err));
+      }
+    },
+    [onPaired],
+  );
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const reader = new BrowserQRCodeReader();
+    void (async () => {
+      if (!videoRef.current) return;
+      try {
+        setScanning(true);
+        controlsRef.current = await reader.decodeFromVideoDevice(undefined, videoRef.current, (result, err) => {
+          if (cancelled) return;
+          if (result) {
+            void acceptPayload(result.getText());
+          } else if (err && err.name !== "NotFoundException") {
+            setError(err.message);
+          }
+        });
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) setScanning(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controlsRef.current?.stop();
+    };
+  }, [acceptPayload]);
+
+  return (
+    <main className="mobile-pairing-shell">
+      <section className="mobile-pairing-card">
+        <div className="mobile-pairing-title">
+          <Smartphone size={22} />
+          <h1>Task Board</h1>
+        </div>
+        <video ref={videoRef} className="qr-video" muted playsInline />
+        <div className="scan-status">{scanning ? "正在打开相机" : "扫描 PC 设置里的 HTTP 二维码"}</div>
+        {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+        <textarea
+          value={manual}
+          onChange={(event) => setManual(event.target.value)}
+          placeholder="也可以粘贴二维码内容"
+          rows={3}
+        />
+        <button className="primary-button" disabled={!manual.trim()} onClick={() => void acceptPayload(manual)}>
+          连接
+        </button>
+      </section>
+    </main>
+  );
 }
 
 function TaskLane({
@@ -1976,6 +2252,6 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
         <option value={model} key={model} />
       ))}
     </datalist>
-    <App />
+    <Root />
   </React.StrictMode>,
 );
