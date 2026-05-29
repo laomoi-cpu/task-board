@@ -180,10 +180,12 @@ button:disabled {
 }
 
 .task-lane {
+  min-width: 0;
   min-height: 310px;
   border: 1px solid #dbe3ed;
   border-radius: 8px;
   background: #f8fafc;
+  overflow: hidden;
 }
 
 .task-lane header {
@@ -214,22 +216,32 @@ button:disabled {
 .task-stack {
   display: grid;
   gap: 10px;
+  min-width: 0;
   padding: 12px;
 }
 
 .task-card {
+  display: block;
+  width: 100%;
+  min-width: 0;
   padding: 13px;
   border: 1px solid #d7e0eb;
   border-radius: 8px;
   background: #ffffff;
   cursor: pointer;
   text-align: left;
+  overflow: hidden;
 }
 
 .task-card:hover,
-.task-card:focus-visible {
+.task-card:focus {
   border-color: #9fb2c9;
   outline: none;
+}
+
+.task-card:focus-visible {
+  border-color: #4784d8;
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.22);
 }
 
 .task-card.compact {
@@ -246,18 +258,26 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .task-id {
+  min-width: 0;
   color: #607085;
   font-size: 12px;
   font-weight: 750;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .task-card h4 {
   margin: 10px 0 0;
   font-size: 16px;
   line-height: 1.35;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .task-card.compact h4 {
@@ -281,6 +301,8 @@ button:disabled {
   font-size: 13px;
   line-height: 1.45;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
 }
