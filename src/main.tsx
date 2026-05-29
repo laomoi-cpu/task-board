@@ -571,7 +571,11 @@ function TaskNextStepDialog({
   onDone: () => void;
 }) {
   const currentWorkerId = workerIdForTask(task, workers);
-  const [workerId, setWorkerId] = React.useState(currentWorkerId || workers[0]?.id || "");
+  const idleWorkers = workers.filter((worker) => worker.status === "idle");
+  const [workerId, setWorkerId] = React.useState(() => {
+    const currentWorkerIsIdle = currentWorkerId && idleWorkers.some((worker) => worker.id === currentWorkerId);
+    return currentWorkerIsIdle ? currentWorkerId : idleWorkers[0]?.id || "";
+  });
   const [description, setDescription] = React.useState(() =>
     [
       `TASK-${task.id}`,
@@ -638,13 +642,14 @@ function TaskNextStepDialog({
           <span>转交给</span>
           <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
             <option value="">选择 worker</option>
-            {workers.map((worker) => (
+            {idleWorkers.map((worker) => (
               <option value={worker.id} key={worker.id}>
                 {worker.name} - {worker.workDir}
               </option>
             ))}
           </select>
         </label>
+        {!idleWorkers.length ? <div className="empty-row">当前没有空闲 worker</div> : null}
         <label>
           <span>转交描述</span>
           <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={8} />

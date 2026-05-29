@@ -123,7 +123,7 @@ pub struct WorkerSnapshot {
     pub recent_events: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkerStatus {
     Working,
@@ -423,6 +423,14 @@ impl WorkerManager {
             .get(task_id)?
             .ok_or_else(|| anyhow!("task {task_id} not found"))?;
         let codex = worker.codex();
+        if classify_worker_status(codex.is_running(), codex.working_since_ms(), &worker.events(20))
+            != WorkerStatus::Idle
+        {
+            return Err(anyhow!(
+                "worker {} is not idle and cannot receive a transferred task",
+                input.worker_id
+            ));
+        }
         let task = self
             .tasks
             .update(
