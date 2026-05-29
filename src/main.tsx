@@ -10,6 +10,7 @@ import {
   FolderOpen,
   History,
   Info,
+  Paperclip,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -71,6 +72,15 @@ type WorkerTaskHistory = {
   workDir?: string | null;
   updatedAt: string;
   linkedAt?: string | null;
+};
+
+type ComposerAttachment = {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+  source: "paste" | "drop";
 };
 
 type CodexSession = {
@@ -136,6 +146,75 @@ async function openCodexResumeCmd(worker: Worker) {
     }
   }
   await api(`/workers/${worker.id}/open-cmd`, { method: "POST" });
+}
+
+async function saveComposerAttachment(file: File, source: ComposerAttachment["source"]): Promise<ComposerAttachment> {
+  const existingPath = source === "drop" ? fileSystemPathForDroppedFile(file) : "";
+  if (existingPath) {
+    return {
+      id: newId(),
+      name: file.name || fileNameFromPath(existingPath),
+      path: existingPath,
+      size: file.size,
+      mime: file.type,
+      source,
+    };
+  }
+
+  const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+  const path = await invoke<string>("save_temp_attachment", {
+    fileName: file.name || defaultAttachmentName(file.type),
+    bytes,
+  });
+  return {
+    id: newId(),
+    name: file.name || fileNameFromPath(path),
+    path,
+    size: file.size,
+    mime: file.type,
+    source,
+  };
+}
+
+async function imageFileToPngFile(file: File): Promise<File> {
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("failed to create image canvas");
+  context.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((value) => (value ? resolve(value) : reject(new Error("failed to encode pasted image"))), "image/png");
+  });
+  return new File([blob], `pasted-image-${Date.now()}.png`, { type: "image/png" });
+}
+
+function buildComposerMessage(text: string, attachments: ComposerAttachment[]) {
+  const message = text.trim();
+  if (!attachments.length) return message;
+  const lines = attachments.map((attachment) => `- ${attachment.path}`);
+  const prefix = message || "Please inspect the attached file(s).";
+  return `${prefix}\n\nAttachments:\n${lines.join("\n")}`;
+}
+
+function fileSystemPathForDroppedFile(file: File) {
+  const candidate = file as unknown as { path?: string };
+  return typeof candidate.path === "string" ? candidate.path : "";
+}
+
+function fileNameFromPath(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).pop() || "attachment";
+}
+
+function defaultAttachmentName(mime: string) {
+  if (mime === "image/png") return `pasted-image-${Date.now()}.png`;
+  return `attachment-${Date.now()}.bin`;
+}
+
+function newId() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 }
 
 function requestTimeoutMs(path: string, init?: RequestInit) {
@@ -585,9 +664,13 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
+  const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
+  const [attachmentBusy, setAttachmentBusy] = React.useState(false);
+  const [dragActive, setDragActive] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const eventRef = React.useRef<HTMLDivElement | null>(null);
+  const dragDepthRef = React.useRef(0);
 
   React.useEffect(() => {
     setCurrentWorker(worker);
@@ -623,14 +706,16 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   }, [historyOpen, loadHistory]);
 
   async function send() {
-    if (!text.trim()) return;
+    const message = buildComposerMessage(text, attachments);
+    if (!message.trim()) return;
     setBusy(true);
     try {
       await api(`/workers/${worker.id}/send`, {
         method: "POST",
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: message }),
       });
       setText("");
+      setAttachments([]);
       await refresh();
       onChanged();
       setError("");
@@ -639,6 +724,48 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     } finally {
       setBusy(false);
     }
+  }
+
+  async function addComposerFiles(files: File[], source: ComposerAttachment["source"]) {
+    if (!files.length) return;
+    setAttachmentBusy(true);
+    try {
+      const nextAttachments: ComposerAttachment[] = [];
+      for (const file of files) {
+        const attachmentFile = source === "paste" && file.type.startsWith("image/")
+          ? await imageFileToPngFile(file)
+          : file;
+        nextAttachments.push(await saveComposerAttachment(attachmentFile, source));
+      }
+      setAttachments((current) => [...current, ...nextAttachments]);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setAttachmentBusy(false);
+    }
+  }
+
+  function removeAttachment(id: string) {
+    setAttachments((current) => current.filter((item) => item.id !== id));
+  }
+
+  function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (!imageFiles.length) return;
+    event.preventDefault();
+    void addComposerFiles(imageFiles, "paste");
+  }
+
+  function handleDrop(event: React.DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragActive(false);
+    const files = Array.from(event.dataTransfer.files);
+    void addComposerFiles(files, "drop");
   }
 
   async function interrupt() {
@@ -846,11 +973,40 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
             </select>
           </label>
         </div>
+        <div
+          className={`composer-dropzone ${dragActive ? "drag-active" : ""}`}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            dragDepthRef.current += 1;
+            setDragActive(true);
+          }}
+          onDragOver={(event) => event.preventDefault()}
+          onDragLeave={(event) => {
+            event.preventDefault();
+            dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+            if (dragDepthRef.current === 0) setDragActive(false);
+          }}
+          onDrop={handleDrop}
+        >
+          {attachments.length ? (
+            <div className="composer-attachments">
+              {attachments.map((attachment) => (
+                <span className="attachment-chip" key={attachment.id} title={attachment.path}>
+                  <Paperclip size={13} />
+                  <span>{attachment.name}</span>
+                  <button type="button" onClick={() => removeAttachment(attachment.id)} title="Remove attachment">
+                    <X size={12} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
         <textarea
           className="composer-input"
           rows={3}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onPaste={handlePaste}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
               event.preventDefault();
@@ -858,14 +1014,20 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
             }
           }}
           placeholder="输入消息，Enter 发送，Ctrl+Enter 换行"
-          disabled={busy || !currentWorker.running}
+          disabled={busy || attachmentBusy || !currentWorker.running}
         />
+          {attachmentBusy ? <div className="attachment-hint">Saving attachment...</div> : null}
+        </div>
         <div className="composer-actions">
           <button className="danger-button" onClick={() => void interrupt()} disabled={busy || currentWorker.status !== "working"}>
             <CircleStop size={15} />
             打断
           </button>
-          <button className="primary-button" onClick={() => void send()} disabled={busy || !text.trim() || !currentWorker.running}>
+          <button
+            className="primary-button"
+            onClick={() => void send()}
+            disabled={busy || attachmentBusy || (!text.trim() && !attachments.length) || !currentWorker.running}
+          >
             <Send size={15} />
             发送
           </button>

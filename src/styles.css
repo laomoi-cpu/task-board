@@ -909,6 +909,62 @@ button:disabled {
   font-size: 12px;
 }
 
+.composer-dropzone {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border: 1px dashed transparent;
+  border-radius: 8px;
+}
+
+.composer-dropzone.drag-active {
+  border-color: #0f9f7a;
+  background: #ecfdf5;
+}
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  min-height: 28px;
+  border: 1px solid #bdd7cc;
+  border-radius: 7px;
+  padding: 3px 5px 3px 8px;
+  background: #f0fdf4;
+  color: #14532d;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.attachment-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip button {
+  min-height: 20px;
+  width: 22px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #166534;
+}
+
+.attachment-hint {
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 750;
+}
+
 .composer-input {
   min-height: 92px;
   max-height: 180px;

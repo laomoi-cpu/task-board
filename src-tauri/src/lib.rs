@@ -2091,6 +2091,52 @@ fn open_codex_resume_cmd(work_dir: String, session_id: String) -> Result<(), Str
     Ok(())
 }
 
+#[tauri::command]
+fn save_temp_attachment(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
+    const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
+    if bytes.is_empty() {
+        return Err("attachment is empty".to_string());
+    }
+    if bytes.len() > MAX_ATTACHMENT_BYTES {
+        return Err(format!(
+            "attachment is too large: {} bytes, max {MAX_ATTACHMENT_BYTES}",
+            bytes.len()
+        ));
+    }
+
+    let dir = std::env::temp_dir().join("task-board-attachments");
+    fs::create_dir_all(&dir)
+        .map_err(|err| format!("failed to create attachment temp dir {}: {err}", dir.display()))?;
+    let safe_name = sanitize_attachment_file_name(&file_name);
+    let path = dir.join(format!("{}-{safe_name}", now_ms()));
+    fs::write(&path, bytes)
+        .map_err(|err| format!("failed to write temp attachment {}: {err}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+fn sanitize_attachment_file_name(value: &str) -> String {
+    let name = Path::new(value)
+        .file_name()
+        .and_then(|item| item.to_str())
+        .unwrap_or("attachment.bin");
+    let sanitized = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let trimmed = sanitized.trim_matches('.').trim_matches('_');
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2113,6 +2159,7 @@ pub fn run() {
             send_codex_appserver_lab_message,
             stop_codex_appserver_lab,
             open_codex_resume_cmd,
+            save_temp_attachment,
             launch_worktree_ecodex,
             start_worktree_launch,
             get_worktree_launch_job
