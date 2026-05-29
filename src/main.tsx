@@ -413,6 +413,7 @@ function App() {
       {taskDialogOpen ? (
         <TaskDialog
           task={editingTask}
+          tasks={tasks}
           workers={workers}
           onClose={() => {
             setTaskDialogOpen(false);
@@ -537,11 +538,13 @@ function TaskLane({
 
 function TaskDialog({
   task,
+  tasks,
   workers,
   onClose,
   onDone,
 }: {
   task: Task | null;
+  tasks: Task[];
   workers: Worker[];
   onClose: () => void;
   onDone: () => void;
@@ -554,6 +557,7 @@ function TaskDialog({
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
   const [assignmentJob, setAssignmentJob] = React.useState<AssignmentJob | null>(null);
+  const assignableWorkers = workers.filter((worker) => isWorkerAssignableForNewTask(worker, tasks, task?.id));
 
   React.useEffect(() => {
     if (!assignmentJob || assignmentJob.status !== "running") return;
@@ -581,6 +585,12 @@ function TaskDialog({
       window.clearInterval(timer);
     };
   }, [assignmentJob?.jobId, assignmentJob?.status, onDone]);
+
+  React.useEffect(() => {
+    if (workerId && !assignableWorkers.some((worker) => worker.id === workerId)) {
+      setWorkerId("");
+    }
+  }, [assignableWorkers, workerId]);
 
   async function saveDraft() {
     if (!brief.trim()) return;
@@ -679,13 +689,14 @@ function TaskDialog({
           <span>Worker</span>
           <select value={workerId} onChange={(event) => setWorkerId(event.target.value)} disabled={saving}>
             <option value="">无 worker - 保存草稿</option>
-            {workers.map((worker) => (
+            {assignableWorkers.map((worker) => (
               <option value={worker.id} key={worker.id}>
                 {worker.name} - {worker.workDir}
               </option>
             ))}
           </select>
         </label>
+        {!assignableWorkers.length ? <div className="empty-row">当前没有可分配 worker</div> : null}
         {workerId ? (
           <>
             <label className="inline-check">
@@ -1862,6 +1873,16 @@ function taskBelongsToWorker(task: Task, worker: Worker) {
   if (task.workerId) return task.workerId === worker.id;
   if (task.sessionId && worker.sessionId && task.sessionId === worker.sessionId) return true;
   return worker.assignedTaskIds.includes(task.id);
+}
+
+function isWorkerAssignableForNewTask(worker: Worker, tasks: Task[], currentTaskId?: number) {
+  if (worker.status !== "idle") return false;
+  return !tasks.some(
+    (task) =>
+      task.id !== currentTaskId &&
+      task.status !== TASK_STATUS_COMPLETED &&
+      taskBelongsToWorker(task, worker),
+  );
 }
 
 function taskTitlePreview(value: string) {
