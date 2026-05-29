@@ -19,7 +19,7 @@ use task_store::{TaskCreate, TaskPatch, TaskStore};
 use tower_http::cors::CorsLayer;
 use workers::{
     AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
-    SetWorkerModelRequest, WorkerManager,
+    SetWorkerEffortRequest, SetWorkerModelRequest, WorkerManager,
 };
 
 #[derive(Clone)]
@@ -117,6 +117,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
         .route("/api/workers/:id/model", post(set_worker_model))
+        .route("/api/workers/:id/effort", post(set_worker_effort))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
         .route(
             "/api/workers/:id/resume-session",
@@ -325,6 +326,15 @@ async fn set_worker_model(
     Json(input): Json<SetWorkerModelRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.set_model(&id, input.model).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
+}
+
+async fn set_worker_effort(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<SetWorkerEffortRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.set_effort(&id, input.effort).await?;
     Ok(Json(json!({ "ok": true, "data": worker })))
 }
 

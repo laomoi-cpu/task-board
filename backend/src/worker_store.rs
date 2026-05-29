@@ -13,6 +13,7 @@ pub struct PersistedWorker {
     pub session_id: Option<String>,
     pub session_path: Option<String>,
     pub model: String,
+    pub effort: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +45,7 @@ impl WorkerStore {
                 session_id TEXT,
                 session_path TEXT,
                 model TEXT NOT NULL DEFAULT 'gpt-5.5',
+                effort TEXT NOT NULL DEFAULT 'high',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -65,6 +67,7 @@ impl WorkerStore {
         )?;
         ensure_column(&conn, "workers", "model", "TEXT NOT NULL DEFAULT 'gpt-5.5'")?;
         ensure_column(&conn, "workers", "session_path", "TEXT")?;
+        ensure_column(&conn, "workers", "effort", "TEXT NOT NULL DEFAULT 'high'")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -74,7 +77,7 @@ impl WorkerStore {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, name, work_dir, session_id, session_path, model
+            SELECT id, name, work_dir, session_id, session_path, model, effort
             FROM workers
             ORDER BY updated_at DESC, created_at DESC
             "#,
@@ -87,6 +90,7 @@ impl WorkerStore {
                 session_id: row.get(3)?,
                 session_path: row.get(4)?,
                 model: row.get(5)?,
+                effort: normalize_effort(&row.get::<_, String>(6)?),
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -98,14 +102,15 @@ impl WorkerStore {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
-            INSERT INTO workers (id, name, work_dir, session_id, session_path, model, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            INSERT INTO workers (id, name, work_dir, session_id, session_path, model, effort, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 work_dir = excluded.work_dir,
                 session_id = excluded.session_id,
                 session_path = excluded.session_path,
                 model = excluded.model,
+                effort = excluded.effort,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -115,6 +120,7 @@ impl WorkerStore {
                 worker.session_id,
                 worker.session_path,
                 normalize_model(&worker.model),
+                normalize_effort(&worker.effort),
                 now
             ],
         )?;
@@ -206,6 +212,13 @@ fn normalize_model(model: &str) -> String {
     }
 }
 
+fn normalize_effort(effort: &str) -> String {
+    match effort.trim() {
+        "medium" | "high" | "xhigh" => effort.trim().to_string(),
+        _ => "high".to_string(),
+    }
+}
+
 fn ensure_column(conn: &Connection, table: &str, name: &str, sql_type: &str) -> Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -238,6 +251,7 @@ mod tests {
                 session_id: Some("s1".to_string()),
                 session_path: Some("C:\\sessions\\s1.jsonl".to_string()),
                 model: "gpt-5.5".to_string(),
+                effort: "high".to_string(),
             })
             .expect("worker should save");
 
@@ -249,6 +263,7 @@ mod tests {
             Some("C:\\sessions\\s1.jsonl")
         );
         assert_eq!(workers[0].model, "gpt-5.5");
+        assert_eq!(workers[0].effort, "high");
         assert_eq!(
             store
                 .worker_for_session("s1")
@@ -274,6 +289,7 @@ mod tests {
                 session_id: Some("s1".to_string()),
                 session_path: None,
                 model: "gpt-5.1".to_string(),
+                effort: "xhigh".to_string(),
             })
             .expect("second worker should save");
         assert_eq!(

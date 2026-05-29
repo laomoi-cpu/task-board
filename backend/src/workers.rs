@@ -30,6 +30,7 @@ pub struct CreateWorkerRequest {
     pub session_id: Option<String>,
     pub session_path: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,6 +43,12 @@ pub struct SendWorkerMessage {
 #[serde(rename_all = "camelCase")]
 pub struct SetWorkerModelRequest {
     pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWorkerEffortRequest {
+    pub effort: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,6 +107,7 @@ pub struct WorkerSnapshot {
     pub active_session_id: Option<String>,
     pub session_path: Option<String>,
     pub model: String,
+    pub effort: String,
     pub pid: u32,
     pub running: bool,
     pub status: WorkerStatus,
@@ -159,12 +167,14 @@ impl WorkerManager {
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| short_id(&id));
         let model = normalize_model(input.model);
+        let effort = normalize_effort(input.effort);
         let session_path = input.session_path.filter(|value| !value.trim().is_empty());
         let codex = CodexAppServer::start(
             work_dir,
             input.session_id,
             session_path.as_ref().map(PathBuf::from),
             model.clone(),
+            effort.clone(),
         )
         .await?;
         let worker = Arc::new(Worker {
@@ -182,6 +192,7 @@ impl WorkerManager {
             session_id: snapshot.session_id.clone(),
             session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
             self.attach_existing_tasks_by_session(&id, session_id)?;
@@ -238,6 +249,29 @@ impl WorkerManager {
             session_id: snapshot.session_id.clone(),
             session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
+        })?;
+        Ok(snapshot)
+    }
+
+    pub async fn set_effort(&self, id: &str, effort: String) -> Result<WorkerSnapshot> {
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        worker.codex().set_effort(effort);
+        let snapshot = worker.snapshot();
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
+            model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
         })?;
         Ok(snapshot)
     }
@@ -348,6 +382,7 @@ impl WorkerManager {
                 persisted.session_id.clone(),
                 persisted.session_path.as_ref().map(PathBuf::from),
                 persisted.model.clone(),
+                persisted.effort.clone(),
             )
             .await
             {
@@ -369,6 +404,7 @@ impl WorkerManager {
                         session_id: snapshot.session_id.clone(),
                         session_path: snapshot.session_path.clone(),
                         model: snapshot.model.clone(),
+                        effort: snapshot.effort.clone(),
                     })?;
                     if let Some(session_id) = snapshot.session_id.as_deref() {
                         self.attach_existing_tasks_by_session(&persisted.id, session_id)?;
@@ -431,6 +467,7 @@ impl WorkerManager {
         let current = worker.codex();
         let work_dir = PathBuf::from(current.cwd());
         let model = current.model();
+        let effort = current.effort();
         current.stop();
         drop(current);
 
@@ -441,6 +478,7 @@ impl WorkerManager {
             Some(session_id),
             session_path.as_ref().map(PathBuf::from),
             model,
+            effort,
         )
         .await?;
         {
@@ -456,6 +494,7 @@ impl WorkerManager {
             session_id: snapshot.session_id.clone(),
             session_path: snapshot.session_path.clone(),
             model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
         })?;
         if let Some(session_id) = snapshot.session_id.as_deref() {
             self.attach_existing_tasks_by_session(id, session_id)?;
@@ -506,6 +545,7 @@ impl Worker {
             active_session_id: codex.active_session_id(),
             session_path,
             model: codex.model(),
+            effort: codex.effort(),
             pid: codex.pid(),
             running: codex.is_running(),
             status,
@@ -610,6 +650,13 @@ fn normalize_model(model: Option<String>) -> String {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "gpt-5.5".to_string())
+}
+
+fn normalize_effort(effort: Option<String>) -> String {
+    match effort.as_deref().map(str::trim) {
+        Some("medium" | "high" | "xhigh") => effort.unwrap().trim().to_string(),
+        _ => "high".to_string(),
+    }
 }
 
 fn classify_worker_status(running: bool, events: &[String]) -> WorkerStatus {

@@ -28,6 +28,7 @@ pub struct CodexAppServer {
     resume_session_id: Option<String>,
     resume_session_path: Option<PathBuf>,
     model: Mutex<String>,
+    effort: Mutex<String>,
 }
 
 impl CodexAppServer {
@@ -36,6 +37,7 @@ impl CodexAppServer {
         resume_session_id: Option<String>,
         resume_session_path: Option<PathBuf>,
         model: String,
+        effort: String,
     ) -> Result<Arc<Self>> {
         let mut command = codex_command(vec![
             "app-server".to_string(),
@@ -79,6 +81,7 @@ impl CodexAppServer {
             resume_session_id,
             resume_session_path,
             model: Mutex::new(normalize_model(model)),
+            effort: Mutex::new(normalize_effort(effort)),
         });
 
         start_stdout_reader(Arc::clone(&server), stdout);
@@ -111,6 +114,14 @@ impl CodexAppServer {
         *self.model.lock().unwrap() = normalize_model(model);
     }
 
+    pub fn effort(&self) -> String {
+        self.effort.lock().unwrap().clone()
+    }
+
+    pub fn set_effort(&self, effort: String) {
+        *self.effort.lock().unwrap() = normalize_effort(effort);
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
@@ -139,6 +150,7 @@ impl CodexAppServer {
             .ok_or_else(|| anyhow!("codex app-server thread is not ready"))?;
         self.push_event(json!({ "type": "user_message", "text": text }));
         let model = self.model();
+        let effort = self.effort();
         self.request(
             "turn/start",
             json!({
@@ -148,7 +160,7 @@ impl CodexAppServer {
                 "approvalPolicy": "never",
                 "sandboxPolicy": { "type": "dangerFullAccess" },
                 "model": model,
-                "effort": "medium"
+                "effort": effort
             }),
             Duration::from_secs(30),
         )?;
@@ -402,6 +414,13 @@ fn normalize_model(model: String) -> String {
         "gpt-5.5".to_string()
     } else {
         model.to_string()
+    }
+}
+
+fn normalize_effort(effort: String) -> String {
+    match effort.trim() {
+        "medium" | "high" | "xhigh" => effort.trim().to_string(),
+        _ => "high".to_string(),
     }
 }
 

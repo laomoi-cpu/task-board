@@ -648,7 +648,8 @@ button:disabled {
   font-weight: 750;
 }
 
-.worker-model-row input {
+.worker-model-row input,
+.worker-model-row select {
   min-width: 0;
 }
 

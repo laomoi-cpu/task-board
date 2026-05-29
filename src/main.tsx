@@ -52,6 +52,7 @@ type Worker = {
   activeSessionId?: string | null;
   sessionPath?: string | null;
   model: string;
+  effort: string;
   pid: number;
   running: boolean;
   status: WorkerStatus;
@@ -88,6 +89,8 @@ const REFRESH_MS = 30000;
 const DEFAULT_WORK_DIR = "C:\\projects\\mgame";
 const DEFAULT_CODEX_MODEL = "gpt-5.5";
 const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
+const DEFAULT_CODEX_EFFORT = "high";
+const CODEX_EFFORT_OPTIONS = ["medium", "high", "xhigh"];
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
@@ -463,6 +466,7 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   const [name, setName] = React.useState("");
   const [workDir, setWorkDir] = React.useState(DEFAULT_WORK_DIR);
   const [model, setModel] = React.useState(DEFAULT_CODEX_MODEL);
+  const [effort, setEffort] = React.useState(DEFAULT_CODEX_EFFORT);
   const [sessions, setSessions] = React.useState<CodexSession[]>([]);
   const [sessionId, setSessionId] = React.useState("");
   const [loadingSessions, setLoadingSessions] = React.useState(false);
@@ -495,6 +499,7 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
           name: name || null,
           workDir,
           model,
+          effort,
           sessionId: sessionId || null,
           sessionPath: sessions.find((session) => session.sessionId === sessionId)?.path ?? null,
         }),
@@ -529,6 +534,16 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
         <label>
           <span>Model</span>
           <input list="codex-model-options" value={model} onChange={(event) => setModel(event.target.value)} />
+        </label>
+        <label>
+          <span>Effort</span>
+          <select value={effort} onChange={(event) => setEffort(event.target.value)}>
+            {CODEX_EFFORT_OPTIONS.map((option) => (
+              <option value={option} key={option}>
+                {option}
+              </option>
+            ))}
+          </select>
         </label>
         <div className="session-list">
           <label className="session-option">
@@ -567,6 +582,7 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
+  const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -575,6 +591,7 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
   React.useEffect(() => {
     setCurrentWorker(worker);
     setModel(worker.model || DEFAULT_CODEX_MODEL);
+    setEffort(worker.effort || DEFAULT_CODEX_EFFORT);
   }, [worker]);
 
   const refresh = React.useCallback(async () => {
@@ -669,6 +686,25 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
+  async function saveEffort() {
+    if (!effort.trim()) return;
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/effort`, {
+        method: "POST",
+        body: JSON.stringify({ effort }),
+      });
+      setCurrentWorker(nextWorker);
+      setEffort(nextWorker.effort);
+      onChanged();
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function resumeHistorySession(item: WorkerTaskHistory) {
     if (!item.sessionId) return;
     if (!window.confirm(`让 worker 恢复会话 ${item.sessionId}?`)) return;
@@ -736,6 +772,19 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
         <input list="codex-model-options" value={model} onChange={(event) => setModel(event.target.value)} />
         <button disabled={busy || !model.trim() || model === currentWorker.model} onClick={() => void saveModel()}>
           保存
+        </button>
+      </div>
+      <div className="worker-model-row">
+        <span>Effort</span>
+        <select value={effort} onChange={(event) => setEffort(event.target.value)}>
+          {CODEX_EFFORT_OPTIONS.map((option) => (
+            <option value={option} key={option}>
+              {option}
+            </option>
+          ))}
+        </select>
+        <button disabled={busy || effort === currentWorker.effort} onClick={() => void saveEffort()}>
+          淇濆瓨
         </button>
       </div>
       {historyOpen ? (
