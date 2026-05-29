@@ -38,7 +38,10 @@ button:disabled {
 }
 
 .app-shell {
+  display: flex;
+  flex-direction: column;
   width: min(1440px, 100%);
+  min-height: 100vh;
   margin: 0 auto;
   padding: 22px;
 }
@@ -146,13 +149,50 @@ button:disabled {
 }
 
 .task-board-section {
-  min-height: 390px;
+  min-height: 0;
+  height: 100%;
   padding: 18px;
 }
 
-.worker-board-section {
-  margin-top: 16px;
-  padding: 18px;
+.workspace-shell {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.workspace-panel {
+  height: 100%;
+  min-height: 0;
+}
+
+.workspace-panel[hidden] {
+  display: none;
+}
+
+.workspace-modal {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid #cfd8e3;
+  border-radius: 8px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+
+.workspace-modal.wide-modal {
+  width: 100%;
+  height: 100%;
+}
+
+.workspace-modal .modal-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.worker-workspace {
+  height: 100%;
 }
 
 .section-heading {
@@ -177,6 +217,7 @@ button:disabled {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
+  min-height: 0;
 }
 
 .task-lane {
@@ -492,6 +533,104 @@ button:disabled {
   margin-top: auto;
   color: #46566b;
   font-size: 13px;
+}
+
+.worker-taskbar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
+  height: 78px;
+  margin-top: 10px;
+  border: 1px solid #cfd8e3;
+  border-radius: 8px;
+  padding: 8px;
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.taskbar-workers {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.taskbar-tab,
+.taskbar-add-worker {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: start;
+  gap: 2px;
+  min-width: 154px;
+  max-width: 210px;
+  height: 60px;
+  border: 1px solid #d6dde7;
+  border-left: 5px solid #8a98aa;
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: #f8fafc;
+  color: #17202a;
+  text-align: left;
+}
+
+.taskbar-tab.active {
+  border-color: #4784d8;
+  background: #eef6ff;
+  box-shadow: inset 0 -3px 0 #2563eb;
+}
+
+.task-manager-tab {
+  min-width: 122px;
+  border-left-color: #2563eb;
+}
+
+.taskbar-tab.working {
+  border-left-color: #0f9f7a;
+}
+
+.taskbar-tab.attention {
+  border-left-color: #c9333c;
+}
+
+.taskbar-tab.offline {
+  border-left-color: #2f3a49;
+  opacity: 0.78;
+}
+
+.taskbar-worker-name,
+.taskbar-task-name,
+.task-manager-tab span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.taskbar-worker-name {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.taskbar-task-name {
+  color: #647386;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.taskbar-tab .worker-attention-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.taskbar-add-worker {
+  min-width: 48px;
+  width: 48px;
+  justify-items: center;
+  border-left-width: 1px;
+  color: #526174;
 }
 
 .worker-empty {
@@ -940,6 +1079,16 @@ button:disabled {
   font-family: var(--mono-font);
   font-size: 16px;
   line-height: 1.72;
+}
+
+.workspace-modal .worker-events {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+.workspace-modal .terminal-controls {
+  flex: 0 0 auto;
 }
 
 .event-line {

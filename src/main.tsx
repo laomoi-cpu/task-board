@@ -289,7 +289,7 @@ function App() {
   const [editingTask, setEditingTask] = React.useState<Task | null>(null);
   const [nextStepTask, setNextStepTask] = React.useState<Task | null>(null);
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
-  const [activeWorker, setActiveWorker] = React.useState<Worker | null>(null);
+  const [activeView, setActiveView] = React.useState("tasks");
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -313,6 +313,12 @@ function App() {
     const timer = window.setInterval(() => void load(false), REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [load]);
+
+  React.useEffect(() => {
+    if (activeView !== "tasks" && !workers.some((worker) => worker.id === activeView)) {
+      setActiveView("tasks");
+    }
+  }, [activeView, workers]);
 
   const activeTasks = tasks.filter(
     (task) => task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_REVIEW_IN_PROGRESS,
@@ -352,66 +358,79 @@ function App() {
       {loading ? <StateBand icon={<Clock size={18} />} text="正在连接 backend" /> : null}
       {error ? <StateBand icon={<AlertTriangle size={18} />} text={error} tone="error" /> : null}
 
-      <section className="board-section task-board-section">
-        <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
-        <div className="task-lanes">
-          <TaskLane
-            title="进行中"
-            tasks={activeTasks}
-            workers={workers}
-            onEdit={setNextStepTask}
-            onOpenWorker={setActiveWorker}
+      <section className="workspace-shell">
+        <section className={`workspace-panel ${activeView === "tasks" ? "active" : ""}`} hidden={activeView !== "tasks"}>
+          <section className="board-section task-board-section">
+            <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
+            <div className="task-lanes">
+              <TaskLane
+                title="进行中"
+                tasks={activeTasks}
+                workers={workers}
+                onEdit={setNextStepTask}
+                onOpenWorker={(worker) => setActiveView(worker.id)}
+              />
+              <TaskLane
+                title="需要确认"
+                tasks={attentionTasks}
+                workers={workers}
+                onEdit={setNextStepTask}
+                onOpenWorker={(worker) => setActiveView(worker.id)}
+              />
+              <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+            </div>
+          </section>
+        </section>
+        {workers.map((worker) => (
+          <WorkerDetailDialog
+            key={worker.id}
+            worker={worker}
+            embedded
+            active={activeView === worker.id}
+            onClose={() => setActiveView("tasks")}
+            onDeleted={async () => {
+              setActiveView("tasks");
+              await load(false);
+            }}
+            onChanged={async () => {
+              await load(false);
+            }}
           />
-          <TaskLane
-            title="需要确认"
-            tasks={attentionTasks}
-            workers={workers}
-            onEdit={setNextStepTask}
-            onOpenWorker={setActiveWorker}
-          />
-          <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
-        </div>
+        ))}
       </section>
 
-      <section className="board-section worker-board-section">
-        <SectionHeader title="Worker 列表" detail="每个 worker 关联一个工作目录和 Codex app-server" />
-        <div className="worker-grid">
+      <nav className="worker-taskbar" aria-label="Workspace tabs">
+        <button
+          className={`taskbar-tab task-manager-tab ${activeView === "tasks" ? "active" : ""}`}
+          onClick={() => setActiveView("tasks")}
+          title="任务管理"
+        >
+          <CheckCircle2 size={17} />
+          <span>任务管理</span>
+        </button>
+        <div className="taskbar-workers">
           {workers.map((worker) => {
             const workerTasks = tasks.filter((task) => task.status !== TASK_STATUS_COMPLETED && taskBelongsToWorker(task, worker));
             const hasAttentionTask = workerTasks.some(isTaskAttention);
             return (
-              <button className={`worker-tile ${worker.status}`} key={worker.id} onClick={() => setActiveWorker(worker)}>
-                <span className="worker-avatar">
-                  <Bot size={24} />
-                </span>
-                <span className="worker-title">
-                  <strong>{worker.name}</strong>
-                  {hasAttentionTask ? <span className="worker-attention-dot" title="有关联任务需要确认" /> : null}
-                </span>
-                <small>{worker.workDir}</small>
-                {workerTasks.length ? (
-                  <span className="worker-task-list">
-                    {workerTasks.slice(0, 3).map((task) => (
-                      <span className="worker-task-name" key={task.id} title={`TASK-${task.id} ${task.brief}`}>
-                        TASK-{task.id} {task.brief}
-                      </span>
-                    ))}
-                    {workerTasks.length > 3 ? <span className="worker-task-more">+{workerTasks.length - 3}</span> : null}
-                  </span>
-                ) : null}
-                <span className="worker-footer">
-                  <StatusDot status={worker.status} />
-                  {workerStatusLabel(worker.status)}
-                </span>
+              <button
+                className={`taskbar-tab worker-tab ${worker.status} ${activeView === worker.id ? "active" : ""}`}
+                key={worker.id}
+                onClick={() => setActiveView(worker.id)}
+                title={`${worker.name}\n${worker.workDir}`}
+              >
+                <Bot size={16} />
+                <span className="taskbar-worker-name">{worker.name}</span>
+                {workerTasks[0] ? <span className="taskbar-task-name">{workerTasks[0].brief}</span> : null}
+                {hasAttentionTask ? <span className="worker-attention-dot" title="有关联任务需要确认" /> : null}
               </button>
             );
           })}
-          <button className="worker-empty" onClick={() => setWorkerDialogOpen(true)}>
-            <Plus size={20} />
-            <span>{workers.length ? "添加 worker" : "添加第一个 worker"}</span>
+          <button className="taskbar-add-worker" onClick={() => setWorkerDialogOpen(true)} title="添加 worker">
+            <Plus size={17} />
           </button>
         </div>
-      </section>
+      </nav>
 
       {taskDialogOpen ? (
         <TaskDialog
@@ -432,21 +451,6 @@ function App() {
           workers={workers}
           onClose={() => setNextStepTask(null)}
           onDone={() => void load(false)}
-        />
-      ) : null}
-      {activeWorker ? (
-        <WorkerDetailDialog
-          worker={activeWorker}
-          onClose={() => setActiveWorker(null)}
-          onDeleted={async () => {
-            setActiveWorker(null);
-            await load(false);
-          }}
-          onChanged={async () => {
-            await load(false);
-            const updated = await api<Worker>(`/workers/${activeWorker.id}`).catch(() => null);
-            setActiveWorker(updated);
-          }}
         />
       ) : null}
     </main>
@@ -1169,11 +1173,15 @@ function WorkerDetailDialog({
   onClose,
   onChanged,
   onDeleted,
+  embedded = false,
+  active = true,
 }: {
   worker: Worker;
   onClose: () => void;
   onChanged: () => void;
   onDeleted: () => void;
+  embedded?: boolean;
+  active?: boolean;
 }) {
   const [currentWorker, setCurrentWorker] = React.useState(worker);
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
@@ -1243,18 +1251,20 @@ function WorkerDetailDialog({
   }, [worker.id]);
 
   React.useEffect(() => {
+    if (!active) return;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 1000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [active, refresh]);
 
   React.useEffect(() => {
+    if (!active) return;
     if (eventRef.current) eventRef.current.scrollTop = eventRef.current.scrollHeight;
-  }, [events.length]);
+  }, [active, events.length]);
 
   React.useEffect(() => {
-    if (historyOpen) void loadHistory();
-  }, [historyOpen, loadHistory]);
+    if (active && historyOpen) void loadHistory();
+  }, [active, historyOpen, loadHistory]);
 
   async function send() {
     const message = buildComposerMessage(text, attachments);
@@ -1493,6 +1503,8 @@ function WorkerDetailDialog({
           : ""
       } · ${currentWorker.workDir}`}
       onClose={onClose}
+      embedded={embedded}
+      active={active}
       actions={
         <div className="modal-action-row">
           <button
@@ -1689,6 +1701,8 @@ function Modal({
   onClose,
   actions,
   wide = false,
+  embedded = false,
+  active = true,
 }: {
   title: string;
   titleActions?: React.ReactNode;
@@ -1697,27 +1711,43 @@ function Modal({
   onClose: () => void;
   actions?: React.ReactNode;
   wide?: boolean;
+  embedded?: boolean;
+  active?: boolean;
 }) {
-  return (
-    <div className="modal-backdrop">
-      <section className={`modal ${wide ? "wide-modal" : ""}`}>
-        <header className="modal-header">
-          <div>
-            <div className="modal-title-row">
-              <h2>{title}</h2>
-              {titleActions}
-            </div>
-            <p>{subtitle}</p>
+  const content = (
+    <section className={`${embedded ? "workspace-modal" : "modal"} ${wide ? "wide-modal" : ""}`}>
+      <header className="modal-header">
+        <div>
+          <div className="modal-title-row">
+            <h2>{title}</h2>
+            {titleActions}
           </div>
-          <div className="modal-actions">
-            {actions}
+          <p>{subtitle}</p>
+        </div>
+        <div className="modal-actions">
+          {actions}
+          {!embedded ? (
             <button className="icon-button small-icon" onClick={onClose}>
               <X size={16} />
             </button>
-          </div>
-        </header>
-        <div className="modal-body">{children}</div>
+          ) : null}
+        </div>
+      </header>
+      <div className="modal-body">{children}</div>
+    </section>
+  );
+
+  if (embedded) {
+    return (
+      <section className={`workspace-panel worker-workspace ${active ? "active" : ""}`} hidden={!active}>
+        {content}
       </section>
+    );
+  }
+
+  return (
+    <div className="modal-backdrop">
+      {content}
     </div>
   );
 }
