@@ -102,6 +102,10 @@ const DEFAULT_CODEX_MODEL = "gpt-5.5";
 const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
 const DEFAULT_CODEX_EFFORT = "high";
 const CODEX_EFFORT_OPTIONS = ["medium", "high", "xhigh"];
+const TASK_STATUS_IN_PROGRESS: TaskStatus = "\u8fdb\u884c\u4e2d";
+const TASK_STATUS_PLAN_REVIEW: TaskStatus = "\u8ba1\u5212\u5f85\u786e\u8ba4";
+const TASK_STATUS_REVIEW: TaskStatus = "\u5f85\u5408\u5e76";
+const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
@@ -233,6 +237,7 @@ function App() {
   const [apiBase, setApiBase] = React.useState(activeApiBase);
   const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
   const [editingTask, setEditingTask] = React.useState<Task | null>(null);
+  const [nextStepTask, setNextStepTask] = React.useState<Task | null>(null);
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
   const [activeWorker, setActiveWorker] = React.useState<Worker | null>(null);
 
@@ -259,8 +264,8 @@ function App() {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const activeTasks = tasks.filter((task) => task.status === "进行中");
-  const attentionTasks = tasks.filter((task) => task.status === "计划待确认" || task.status === "待合并");
+  const activeTasks = tasks.filter((task) => task.status === TASK_STATUS_IN_PROGRESS);
+  const attentionTasks = tasks.filter((task) => task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW);
   const waitingTasks = tasks.filter((task) => !activeTasks.includes(task) && !attentionTasks.includes(task));
 
   return (
@@ -298,8 +303,8 @@ function App() {
       <section className="board-section task-board-section">
         <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
         <div className="task-lanes">
-          <TaskLane title="进行中" tasks={activeTasks} workers={workers} onEdit={setEditingTaskAndOpen} />
-          <TaskLane title="需要确认" tasks={attentionTasks} workers={workers} onEdit={setEditingTaskAndOpen} />
+          <TaskLane title="进行中" tasks={activeTasks} workers={workers} onEdit={setNextStepTask} />
+          <TaskLane title="需要确认" tasks={attentionTasks} workers={workers} onEdit={setNextStepTask} />
           <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
         </div>
       </section>
@@ -339,6 +344,14 @@ function App() {
         />
       ) : null}
       {workerDialogOpen ? <WorkerDialog onClose={() => setWorkerDialogOpen(false)} onDone={() => void load(false)} /> : null}
+      {nextStepTask ? (
+        <TaskNextStepDialog
+          task={nextStepTask}
+          workers={workers}
+          onClose={() => setNextStepTask(null)}
+          onDone={() => void load(false)}
+        />
+      ) : null}
       {activeWorker ? (
         <WorkerDetailDialog
           worker={activeWorker}
@@ -354,6 +367,10 @@ function App() {
   );
 
   function setEditingTaskAndOpen(task: Task) {
+    if (task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW) {
+      setNextStepTask(task);
+      return;
+    }
     setEditingTask(task);
     setTaskDialogOpen(true);
   }
@@ -536,6 +553,110 @@ function TaskDialog({
         </button>
         <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
           {saving ? "处理中" : "分配"}
+        </button>
+      </DialogActions>
+    </Modal>
+  );
+}
+
+function TaskNextStepDialog({
+  task,
+  workers,
+  onClose,
+  onDone,
+}: {
+  task: Task;
+  workers: Worker[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const currentWorkerId = workerIdForTask(task, workers);
+  const [workerId, setWorkerId] = React.useState(currentWorkerId || workers[0]?.id || "");
+  const [description, setDescription] = React.useState(() =>
+    [
+      `TASK-${task.id}`,
+      `任务所在工作目录: ${task.workDir || "-"}`,
+      "",
+      "转交说明:",
+    ].join("\n"),
+  );
+  const [saving, setSaving] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  async function closeTask() {
+    setSaving(true);
+    try {
+      await api(`/tasks/${task.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: TASK_STATUS_COMPLETED,
+          userConfirmedCompleted: true,
+        }),
+      });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function transferTask() {
+    if (!workerId || !description.trim()) return;
+    setSaving(true);
+    try {
+      await api(`/tasks/${task.id}/transfer`, {
+        method: "POST",
+        body: JSON.stringify({
+          workerId,
+          description,
+        }),
+      });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`TASK-${task.id} 下一步`} subtitle={task.brief} onClose={onClose}>
+      {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+      <div className="form-grid">
+        <label>
+          <span>当前状态</span>
+          <input value={task.status} readOnly />
+        </label>
+        <label>
+          <span>当前 Worker</span>
+          <input value={workerNameForTask(task, workers)} readOnly />
+        </label>
+        <label>
+          <span>转交给</span>
+          <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
+            <option value="">选择 worker</option>
+            {workers.map((worker) => (
+              <option value={worker.id} key={worker.id}>
+                {worker.name} - {worker.workDir}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>转交描述</span>
+          <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={8} />
+        </label>
+      </div>
+      <DialogActions>
+        <button onClick={onClose}>取消</button>
+        <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
+          关闭任务
+        </button>
+        <button className="primary-button" disabled={saving || !workerId || !description.trim()} onClick={() => void transferTask()}>
+          转交给 worker
         </button>
       </DialogActions>
     </Modal>

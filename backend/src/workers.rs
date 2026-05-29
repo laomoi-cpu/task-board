@@ -1,7 +1,7 @@
 use crate::{
     codex::CodexAppServer,
     sessions,
-    task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore},
+    task_store::{Task, TaskCreate, TaskPatch, TaskStatus, TaskStore},
     worker_store::{PersistedWorker, WorkerStore},
 };
 use anyhow::{anyhow, Context, Result};
@@ -66,6 +66,13 @@ pub struct AssignTaskRequest {
     pub create_worktree: bool,
     #[serde(default)]
     pub clear_context: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferTaskRequest {
+    pub worker_id: String,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -332,6 +339,11 @@ impl WorkerManager {
             ));
         }
 
+        let old_task = if let Some(task_id) = input.task_id {
+            self.tasks.get(task_id)?
+        } else {
+            None
+        };
         let codex = worker.codex();
         let task = if let Some(task_id) = input.task_id {
             self.tasks
@@ -364,16 +376,81 @@ impl WorkerManager {
         };
         self.store
             .record_worker_task(worker_id, task.id, task.session_id.as_deref())?;
+        if old_task
+            .as_ref()
+            .is_some_and(|old| worker_link_changed(old, &task))
+        {
+            self.tasks.record_worker_event(
+                "assign",
+                old_task.as_ref(),
+                &task,
+                input.detail.as_deref(),
+            )?;
+        }
         let mut assigned_task_ids = worker.assigned_task_ids.write().await;
         if !assigned_task_ids.contains(&task.id) {
             assigned_task_ids.push(task.id);
         }
         drop(assigned_task_ids);
+        self.refresh_task_membership(task.id).await?;
         let prompt = build_assignment_prompt(&task.brief, input.detail.as_deref(), task.id);
         codex.send_user_message(prompt)?;
         Ok(AssignTaskResult {
             task_id: task.id,
             worker_id: worker_id.to_string(),
+            sent: true,
+        })
+    }
+
+    pub async fn transfer_task(
+        &self,
+        task_id: i64,
+        input: TransferTaskRequest,
+    ) -> Result<AssignTaskResult> {
+        let description = input.description.trim();
+        if description.is_empty() {
+            return Err(anyhow!("transfer description is required"));
+        }
+        let worker = self
+            .workers
+            .read()
+            .await
+            .get(&input.worker_id)
+            .cloned()
+            .ok_or_else(|| anyhow!("worker {} not found", input.worker_id))?;
+        let old_task = self
+            .tasks
+            .get(task_id)?
+            .ok_or_else(|| anyhow!("task {task_id} not found"))?;
+        let codex = worker.codex();
+        let task = self
+            .tasks
+            .update(
+                task_id,
+                TaskPatch {
+                    status: Some(TaskStatus::InProgress),
+                    assignee: Some(Some("codex".to_string())),
+                    worker_id: Some(Some(input.worker_id.clone())),
+                    session_id: Some(codex.session_id()),
+                    work_dir: Some(Some(codex.cwd())),
+                    git_branch: Some(None),
+                    ..TaskPatch::default()
+                },
+            )?
+            .ok_or_else(|| anyhow!("task {task_id} not found"))?;
+        self.tasks
+            .record_worker_event("transfer", Some(&old_task), &task, Some(description))?;
+        self.store.record_worker_task(
+            &input.worker_id,
+            task.id,
+            task.session_id.as_deref(),
+        )?;
+        self.refresh_task_membership(task.id).await?;
+        let prompt = build_transfer_prompt(&task, &old_task, description);
+        codex.send_user_message(prompt)?;
+        Ok(AssignTaskResult {
+            task_id: task.id,
+            worker_id: input.worker_id,
             sent: true,
         })
     }
@@ -533,6 +610,25 @@ impl WorkerManager {
         }
         Ok(())
     }
+
+    pub async fn refresh_task_membership(&self, task_id: i64) -> Result<()> {
+        let workers = self.workers.read().await;
+        for worker in workers.values() {
+            let mut task_ids = worker.assigned_task_ids.write().await;
+            let should_have = self
+                .tasks
+                .active_task_ids_for_worker(&worker.id)?
+                .contains(&task_id);
+            if should_have {
+                if !task_ids.contains(&task_id) {
+                    task_ids.push(task_id);
+                }
+            } else {
+                task_ids.retain(|id| *id != task_id);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Worker {
@@ -653,6 +749,25 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
 "#,
         detail = detail.unwrap_or("-")
     )
+}
+
+fn build_transfer_prompt(task: &Task, old_task: &Task, description: &str) -> String {
+    let detail = [
+        format!("转交说明:\n{description}"),
+        format!("任务原工作目录: {}", old_task.work_dir.as_deref().unwrap_or("-")),
+        format!("任务当前工作目录: {}", task.work_dir.as_deref().unwrap_or("-")),
+        format!("原 worker: {}", old_task.worker_id.as_deref().unwrap_or("-")),
+        format!("当前 worker: {}", task.worker_id.as_deref().unwrap_or("-")),
+        format!("原任务详情:\n{}", task.detail.as_deref().unwrap_or("-")),
+    ]
+    .join("\n\n");
+    build_assignment_prompt(&task.brief, Some(&detail), task.id)
+}
+
+fn worker_link_changed(old_task: &Task, new_task: &Task) -> bool {
+    old_task.worker_id != new_task.worker_id
+        || old_task.session_id != new_task.session_id
+        || old_task.work_dir != new_task.work_dir
 }
 
 fn task_api_base_url() -> String {

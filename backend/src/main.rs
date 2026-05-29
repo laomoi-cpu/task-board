@@ -19,7 +19,7 @@ use task_store::{TaskCreate, TaskPatch, TaskStore};
 use tower_http::cors::CorsLayer;
 use workers::{
     AssignTaskRequest, CreateWorkerRequest, ResumeWorkerSessionRequest, SendWorkerMessage,
-    SetWorkerEffortRequest, SetWorkerModelRequest, WorkerManager,
+    SetWorkerEffortRequest, SetWorkerModelRequest, TransferTaskRequest, WorkerManager,
 };
 
 #[derive(Clone)]
@@ -110,6 +110,8 @@ async fn main() -> Result<()> {
             "/api/tasks/:id",
             get(get_task).patch(update_task).delete(delete_task),
         )
+        .route("/api/tasks/:id/worker-events", get(task_worker_events))
+        .route("/api/tasks/:id/transfer", post(transfer_task))
         .route("/api/codex-sessions", get(list_codex_sessions))
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
@@ -230,6 +232,7 @@ async fn update_task(
         .tasks
         .update(id, input)?
         .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
+    state.workers.refresh_task_membership(id).await?;
     Ok(Json(json!({ "ok": true, "data": task })))
 }
 
@@ -237,10 +240,36 @@ async fn delete_task(
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let deleted = state.tasks.delete(id)?;
+    if deleted {
+        state.workers.refresh_task_membership(id).await?;
+    }
     Ok(Json(json!({
         "ok": true,
-        "data": { "deleted": state.tasks.delete(id)? },
+        "data": { "deleted": deleted },
     })))
+}
+
+async fn task_worker_events(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.tasks.get(id)?.is_none() {
+        return Err(ApiError::not_found(format!("task {id} not found")));
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "data": state.tasks.worker_events(id)?,
+    })))
+}
+
+async fn transfer_task(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<TransferTaskRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let result = state.workers.transfer_task(id, input).await?;
+    Ok(Json(json!({ "ok": true, "data": result })))
 }
 
 async fn list_codex_sessions(

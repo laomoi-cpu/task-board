@@ -73,6 +73,22 @@ pub struct Task {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkerEvent {
+    pub id: i64,
+    pub task_id: i64,
+    pub event_type: String,
+    pub from_worker_id: Option<String>,
+    pub to_worker_id: Option<String>,
+    pub from_session_id: Option<String>,
+    pub to_session_id: Option<String>,
+    pub from_work_dir: Option<String>,
+    pub to_work_dir: Option<String>,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskCreate {
@@ -128,6 +144,20 @@ impl TaskStore {
                 end_time TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_worker_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                from_worker_id TEXT,
+                to_worker_id TEXT,
+                from_session_id TEXT,
+                to_session_id TEXT,
+                from_work_dir TEXT,
+                to_work_dir TEXT,
+                note TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
             );
             "#,
         )?;
@@ -189,8 +219,13 @@ impl TaskStore {
             ],
         )?;
         let id = conn.last_insert_rowid();
-        self.get_locked(&conn, id)?
-            .ok_or_else(|| anyhow!("created task disappeared: {id}"))
+        let task = self
+            .get_locked(&conn, id)?
+            .ok_or_else(|| anyhow!("created task disappeared: {id}"))?;
+        if task.worker_id.is_some() {
+            insert_worker_event_locked(&conn, "create", None, &task, None)?;
+        }
+        Ok(task)
     }
 
     pub fn update(&self, id: i64, input: TaskPatch) -> Result<Option<Task>> {
@@ -270,6 +305,33 @@ impl TaskStore {
     pub fn get(&self, id: i64) -> Result<Option<Task>> {
         let conn = self.conn.lock().unwrap();
         self.get_locked(&conn, id)
+    }
+
+    pub fn record_worker_event(
+        &self,
+        event_type: &str,
+        old_task: Option<&Task>,
+        new_task: &Task,
+        note: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        insert_worker_event_locked(&conn, event_type, old_task, new_task, note)
+    }
+
+    pub fn worker_events(&self, task_id: i64) -> Result<Vec<TaskWorkerEvent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, task_id, event_type, from_worker_id, to_worker_id, from_session_id,
+                   to_session_id, from_work_dir, to_work_dir, note, created_at
+            FROM task_worker_events
+            WHERE task_id = ?1
+            ORDER BY id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map([task_id], worker_event_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     pub fn active_task_ids_for_worker(&self, worker_id: &str) -> Result<Vec<i64>> {
@@ -379,6 +441,53 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
     })
+}
+
+fn worker_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskWorkerEvent> {
+    Ok(TaskWorkerEvent {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        event_type: row.get(2)?,
+        from_worker_id: row.get(3)?,
+        to_worker_id: row.get(4)?,
+        from_session_id: row.get(5)?,
+        to_session_id: row.get(6)?,
+        from_work_dir: row.get(7)?,
+        to_work_dir: row.get(8)?,
+        note: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+fn insert_worker_event_locked(
+    conn: &Connection,
+    event_type: &str,
+    old_task: Option<&Task>,
+    new_task: &Task,
+    note: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        r#"
+        INSERT INTO task_worker_events (
+            task_id, event_type, from_worker_id, to_worker_id, from_session_id, to_session_id,
+            from_work_dir, to_work_dir, note, created_at
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "#,
+        params![
+            new_task.id,
+            event_type,
+            old_task.and_then(|task| task.worker_id.as_deref()),
+            new_task.worker_id.as_deref(),
+            old_task.and_then(|task| task.session_id.as_deref()),
+            new_task.session_id.as_deref(),
+            old_task.and_then(|task| task.work_dir.as_deref()),
+            new_task.work_dir.as_deref(),
+            note,
+            now(),
+        ],
+    )?;
+    Ok(())
 }
 
 fn now() -> String {
