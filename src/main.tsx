@@ -641,20 +641,6 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
-  async function stop() {
-    if (!window.confirm(`停止 worker ${currentWorker.name}?`)) return;
-    setBusy(true);
-    try {
-      await api(`/workers/${currentWorker.id}`, { method: "DELETE" });
-      onChanged();
-      onClose();
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function interrupt() {
     setBusy(true);
     try {
@@ -683,13 +669,14 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
-  async function saveModel() {
-    if (!model.trim()) return;
+  async function saveModelValue(nextModel: string) {
+    const normalized = nextModel.trim();
+    if (!normalized || normalized === currentWorker.model) return;
     setBusy(true);
     try {
       const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/model`, {
         method: "POST",
-        body: JSON.stringify({ model }),
+        body: JSON.stringify({ model: normalized }),
       });
       setCurrentWorker(nextWorker);
       setModel(nextWorker.model);
@@ -702,13 +689,13 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
     }
   }
 
-  async function saveEffort() {
-    if (!effort.trim()) return;
+  async function saveEffortValue(nextEffort: string) {
+    if (!nextEffort.trim() || nextEffort === currentWorker.effort) return;
     setBusy(true);
     try {
       const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/effort`, {
         method: "POST",
-        body: JSON.stringify({ effort }),
+        body: JSON.stringify({ effort: nextEffort }),
       });
       setCurrentWorker(nextWorker);
       setEffort(nextWorker.effort);
@@ -783,26 +770,6 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
           历史
         </button>
       </div>
-      <div className="worker-model-row">
-        <span>Model</span>
-        <input list="codex-model-options" value={model} onChange={(event) => setModel(event.target.value)} />
-        <button disabled={busy || !model.trim() || model === currentWorker.model} onClick={() => void saveModel()}>
-          保存
-        </button>
-      </div>
-      <div className="worker-model-row">
-        <span>Effort</span>
-        <select value={effort} onChange={(event) => setEffort(event.target.value)}>
-          {CODEX_EFFORT_OPTIONS.map((option) => (
-            <option value={option} key={option}>
-              {option}
-            </option>
-          ))}
-        </select>
-        <button disabled={busy || effort === currentWorker.effort} onClick={() => void saveEffort()}>
-          淇濆瓨
-        </button>
-      </div>
       {historyOpen ? (
         <div className="worker-task-history">
           {history.map((item) => (
@@ -845,23 +812,64 @@ function WorkerDetailDialog({ worker, onClose, onChanged }: { worker: Worker; on
         {!events.length ? <div className="empty-row">暂无交互内容</div> : null}
       </div>
       <footer className="terminal-controls">
-        <button className="danger-button" onClick={() => void interrupt()} disabled={busy || currentWorker.status !== "working"}>
-          <CircleStop size={15} />
-          打断
-        </button>
-        <input
+        <div className="composer-settings">
+          <label>
+            <span>Model</span>
+            <input
+              list="codex-model-options"
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              onBlur={(event) => void saveModelValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+          </label>
+          <label>
+            <span>Effort</span>
+            <select
+              value={effort}
+              onChange={(event) => {
+                const nextEffort = event.target.value;
+                setEffort(nextEffort);
+                void saveEffortValue(nextEffort);
+              }}
+            >
+              {CODEX_EFFORT_OPTIONS.map((option) => (
+                <option value={option} key={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <textarea
+          className="composer-input"
+          rows={3}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void send();
+            if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
+              event.preventDefault();
+              void send();
+            }
           }}
-          placeholder="输入消息，回车发送"
+          placeholder="输入消息，Enter 发送，Ctrl+Enter 换行"
           disabled={busy || !currentWorker.running}
         />
-        <button className="primary-button" onClick={() => void send()} disabled={busy || !text.trim() || !currentWorker.running}>
-          <Send size={15} />
-          发送
-        </button>
+        <div className="composer-actions">
+          <button className="danger-button" onClick={() => void interrupt()} disabled={busy || currentWorker.status !== "working"}>
+            <CircleStop size={15} />
+            打断
+          </button>
+          <button className="primary-button" onClick={() => void send()} disabled={busy || !text.trim() || !currentWorker.running}>
+            <Send size={15} />
+            发送
+          </button>
+        </div>
       </footer>
     </Modal>
   );
