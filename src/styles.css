@@ -1,8 +1,11 @@
 :root {
   color: #17202a;
   background: #eef2f6;
-  font-family:
-    Inter, "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --ui-font: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui,
+    -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono-font: "CaskaydiaCove Nerd Font", "Cascadia Code", "Cascadia Mono", "JetBrains Mono",
+    "Microsoft YaHei UI", Consolas, monospace;
+  font-family: var(--ui-font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -471,7 +474,7 @@ button:disabled {
   max-width: 860px;
   margin: 5px 0 0;
   color: #647386;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--mono-font);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -712,7 +715,7 @@ button:disabled {
   border-radius: 8px;
   background: #070b11;
   color: #d6deeb;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--mono-font);
   font-size: 13.5px;
   line-height: 1.65;
 }
@@ -830,7 +833,7 @@ button:disabled {
 .composer-settings select {
   height: 34px;
   padding: 6px 8px;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--mono-font);
   font-size: 12px;
 }
 
@@ -838,7 +841,7 @@ button:disabled {
   min-height: 92px;
   max-height: 180px;
   resize: vertical;
-  font-family: "Cascadia Mono", Consolas, monospace;
+  font-family: var(--mono-font);
   font-size: 13px;
   line-height: 1.45;
 }
