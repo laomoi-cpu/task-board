@@ -356,8 +356,20 @@ function App() {
       <section className="board-section task-board-section">
         <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
         <div className="task-lanes">
-          <TaskLane title="进行中" tasks={activeTasks} workers={workers} onEdit={setNextStepTask} />
-          <TaskLane title="需要确认" tasks={attentionTasks} workers={workers} onEdit={setNextStepTask} />
+          <TaskLane
+            title="进行中"
+            tasks={activeTasks}
+            workers={workers}
+            onEdit={setNextStepTask}
+            onOpenWorker={setActiveWorker}
+          />
+          <TaskLane
+            title="需要确认"
+            tasks={attentionTasks}
+            workers={workers}
+            onEdit={setNextStepTask}
+            onOpenWorker={setActiveWorker}
+          />
           <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
         </div>
       </section>
@@ -365,19 +377,32 @@ function App() {
       <section className="board-section worker-board-section">
         <SectionHeader title="Worker 列表" detail="每个 worker 关联一个工作目录和 Codex app-server" />
         <div className="worker-grid">
-          {workers.map((worker) => (
-            <button className={`worker-tile ${worker.status}`} key={worker.id} onClick={() => setActiveWorker(worker)}>
-              <span className="worker-avatar">
-                <Bot size={24} />
-              </span>
-              <strong>{worker.name}</strong>
-              <small>{worker.workDir}</small>
-              <span className="worker-footer">
-                <StatusDot status={worker.status} />
-                {workerStatusLabel(worker.status)}
-              </span>
-            </button>
-          ))}
+          {workers.map((worker) => {
+            const workerTasks = tasks.filter((task) => task.status !== TASK_STATUS_COMPLETED && taskBelongsToWorker(task, worker));
+            return (
+              <button className={`worker-tile ${worker.status}`} key={worker.id} onClick={() => setActiveWorker(worker)}>
+                <span className="worker-avatar">
+                  <Bot size={24} />
+                </span>
+                <strong>{worker.name}</strong>
+                <small>{worker.workDir}</small>
+                {workerTasks.length ? (
+                  <span className="worker-task-list">
+                    {workerTasks.slice(0, 3).map((task) => (
+                      <span className="worker-task-name" key={task.id} title={`TASK-${task.id} ${task.brief}`}>
+                        TASK-{task.id} {task.brief}
+                      </span>
+                    ))}
+                    {workerTasks.length > 3 ? <span className="worker-task-more">+{workerTasks.length - 3}</span> : null}
+                  </span>
+                ) : null}
+                <span className="worker-footer">
+                  <StatusDot status={worker.status} />
+                  {workerStatusLabel(worker.status)}
+                </span>
+              </button>
+            );
+          })}
           <button className="worker-empty" onClick={() => setWorkerDialogOpen(true)}>
             <Plus size={20} />
             <span>{workers.length ? "添加 worker" : "添加第一个 worker"}</span>
@@ -443,12 +468,14 @@ function TaskLane({
   tasks,
   workers,
   onEdit,
+  onOpenWorker,
   compact = false,
 }: {
   title: string;
   tasks: Task[];
   workers: Worker[];
   onEdit: (task: Task) => void;
+  onOpenWorker?: (worker: Worker) => void;
   compact?: boolean;
 }) {
   return (
@@ -471,7 +498,26 @@ function TaskLane({
           >
             <div className="task-card-top">
               <span className="task-id">TASK-{task.id}</span>
-              {!compact ? <StatusBadge status={task.status} /> : null}
+              {!compact ? (
+                <span className="task-card-actions">
+                  <StatusBadge status={task.status} />
+                  {workerForTask(task, workers) ? (
+                    <button
+                      className="task-worker-button"
+                      type="button"
+                      title="打开关联 worker"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        const worker = workerForTask(task, workers);
+                        if (worker) onOpenWorker?.(worker);
+                      }}
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <Bot size={14} />
+                    </button>
+                  ) : null}
+                </span>
+              ) : null}
             </div>
             <h4>{compact ? taskTitlePreview(task.brief) : task.brief}</h4>
             {!compact && task.detail ? <p>{task.detail}</p> : null}
@@ -1804,6 +1850,18 @@ function workerIdForTask(task: Task, workers: Worker[]) {
   if (bySession) return bySession.id;
   const byTask = workers.find((worker) => worker.assignedTaskIds.includes(task.id));
   return byTask?.id ?? "";
+}
+
+function workerForTask(task: Task, workers: Worker[]) {
+  const workerId = workerIdForTask(task, workers);
+  if (!workerId) return null;
+  return workers.find((worker) => worker.id === workerId) ?? null;
+}
+
+function taskBelongsToWorker(task: Task, worker: Worker) {
+  if (task.workerId) return task.workerId === worker.id;
+  if (task.sessionId && worker.sessionId && task.sessionId === worker.sessionId) return true;
+  return worker.assignedTaskIds.includes(task.id);
 }
 
 function taskTitlePreview(value: string) {

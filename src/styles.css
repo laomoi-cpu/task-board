@@ -261,6 +261,32 @@ button:disabled {
   min-width: 0;
 }
 
+.task-card-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-worker-button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #cbd7e6;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #334155;
+}
+
+.task-worker-button:hover,
+.task-worker-button:focus-visible {
+  border-color: #7ba1d5;
+  background: #eef6ff;
+  outline: none;
+}
+
 .task-id {
   min-width: 0;
   color: #607085;
@@ -409,6 +435,34 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.worker-task-list {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.worker-task-name,
+.worker-task-more {
+  display: block;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid #dde6f0;
+  border-radius: 6px;
+  background: #f7fafc;
+  color: #243246;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-task-more {
+  color: #647386;
+  font-weight: 700;
 }
 
 .worker-footer {
