@@ -50,7 +50,7 @@ button:disabled {
   width: min(1440px, 100%);
   height: 100vh;
   margin: 0 auto;
-  padding: 22px 22px 110px;
+  padding: 14px 22px 110px;
   overflow: hidden;
 }
 
@@ -78,6 +78,26 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.task-manager-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+
+.task-manager-header h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 780;
+}
+
+.task-manager-header p {
+  margin: 3px 0 0;
+  color: #617083;
+  font-size: 12px;
 }
 
 .metric {
@@ -723,7 +743,7 @@ button:disabled {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 16px;
+  padding: 12px 14px;
   border-bottom: 1px solid #dbe3ed;
 }
 
@@ -761,7 +781,7 @@ button:disabled {
 
 .modal-header p {
   max-width: 860px;
-  margin: 5px 0 0;
+  margin: 3px 0 0;
   color: #647386;
   font-family: var(--mono-font);
   font-size: 12px;
@@ -779,7 +799,7 @@ button:disabled {
 .modal-body {
   min-height: 0;
   overflow: auto;
-  padding: 16px;
+  padding: 12px 14px 14px;
 }
 
 .form-grid {
@@ -1022,6 +1042,38 @@ button:disabled {
 }
 
 .worker-status-pill.offline {
+  border-color: #c4ccd7;
+  background: #eef2f6;
+  color: #2f3a49;
+}
+
+.header-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  border: 1px solid #d6dde7;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: #ffffff;
+  color: #46566b;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.header-status-pill.working {
+  border-color: #8fd6c5;
+  background: #e8fbf6;
+  color: #06785d;
+}
+
+.header-status-pill.attention {
+  border-color: #f0b9bd;
+  background: #fff1f2;
+  color: #a3232d;
+}
+
+.header-status-pill.offline {
   border-color: #c4ccd7;
   background: #eef2f6;
   color: #2f3a49;

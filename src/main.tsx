@@ -328,39 +328,38 @@ function App() {
 
   return (
     <main className="app-shell">
-      <header className="topbar">
-        <div>
-          <h1>Task Board</h1>
-          <p>{apiBase}</p>
-        </div>
-        <div className="top-actions">
-          <Metric label="任务" value={String(tasks.length)} />
-          <Metric label="Workers" value={String(workers.length)} tone="active" />
-          <button
-            className="icon-button"
-            onClick={() => {
-              setEditingTask(null);
-              setTaskDialogOpen(true);
-            }}
-            title="添加任务"
-          >
-            <Plus size={18} />
-          </button>
-          <button className="icon-button" onClick={() => setWorkerDialogOpen(true)} title="添加 worker">
-            <Bot size={18} />
-          </button>
-          <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
-            <RefreshCw size={18} className={refreshing ? "spin" : ""} />
-          </button>
-        </div>
-      </header>
-
       {loading ? <StateBand icon={<Clock size={18} />} text="正在连接 backend" /> : null}
       {error ? <StateBand icon={<AlertTriangle size={18} />} text={error} tone="error" /> : null}
 
       <section className="workspace-shell">
         <section className={`workspace-panel ${activeView === "tasks" ? "active" : ""}`} hidden={activeView !== "tasks"}>
           <section className="board-section task-board-section">
+            <div className="task-manager-header">
+              <div>
+                <h1>Task Board</h1>
+                <p>{apiBase}</p>
+              </div>
+              <div className="top-actions">
+                <Metric label="任务" value={String(tasks.length)} />
+                <Metric label="Workers" value={String(workers.length)} tone="active" />
+                <button
+                  className="icon-button"
+                  onClick={() => {
+                    setEditingTask(null);
+                    setTaskDialogOpen(true);
+                  }}
+                  title="添加任务"
+                >
+                  <Plus size={18} />
+                </button>
+                <button className="icon-button" onClick={() => setWorkerDialogOpen(true)} title="添加 worker">
+                  <Bot size={18} />
+                </button>
+                <button className="icon-button" onClick={() => void load(false)} disabled={refreshing} title="刷新">
+                  <RefreshCw size={18} className={refreshing ? "spin" : ""} />
+                </button>
+              </div>
+            </div>
             <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
             <div className="task-lanes">
               <TaskLane
@@ -1509,6 +1508,13 @@ function WorkerDetailDialog({
       active={active}
       actions={
         <div className="modal-action-row">
+          <span className={`header-status-pill ${currentWorker.status}`}>
+            <StatusDot status={currentWorker.status} />
+            {workerStatusLabel(currentWorker.status)}
+          </span>
+          <button className="icon-button small-icon" onClick={() => setHistoryOpen((value) => !value)} title="历史">
+            <History size={16} />
+          </button>
           <button
             className="icon-button small-icon"
             onClick={() => void rebuildWorktree()}
@@ -1538,14 +1544,6 @@ function WorkerDetailDialog({
       wide
     >
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
-      <div className={`worker-status-pill ${currentWorker.status}`}>
-        <StatusDot status={currentWorker.status} />
-        <span>{workerStatusLabel(currentWorker.status)}</span>
-        <button className="ghost-button compact-button" onClick={() => setHistoryOpen((value) => !value)}>
-          <History size={15} />
-          历史
-        </button>
-      </div>
       {historyOpen ? (
         <div className="worker-task-history">
           {history.map((item) => (
