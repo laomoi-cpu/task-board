@@ -108,6 +108,8 @@ const TASK_STATUS_PLAN_REVIEW: TaskStatus = "\u8ba1\u5212\u5f85\u786e\u8ba4";
 const TASK_STATUS_REVIEW: TaskStatus = "\u5f85\u5408\u5e76";
 const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
 
+class ApiResponseError extends Error {}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const candidates = [activeApiBase, ...API_BASES.filter((base) => base !== activeApiBase)];
   let lastError: unknown = null;
@@ -121,13 +123,21 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
         signal: controller.signal,
         ...init,
       });
-      const envelope = (await response.json()) as ApiEnvelope<T>;
-      if (!response.ok || !envelope.ok) {
-        throw new Error(envelope.error || `HTTP ${response.status}`);
+      const raw = await response.text();
+      let envelope: ApiEnvelope<T> | null = null;
+      try {
+        envelope = raw ? (JSON.parse(raw) as ApiEnvelope<T>) : null;
+      } catch {
+        // Some framework-level errors are plain text; surface them instead of
+        // hiding the useful message behind a JSON parse failure.
+      }
+      if (!response.ok || !envelope?.ok) {
+        throw new ApiResponseError(envelope?.error || raw || `HTTP ${response.status}`);
       }
       activeApiBase = base;
       return envelope.data;
     } catch (err) {
+      if (err instanceof ApiResponseError) throw err;
       lastError = err;
     } finally {
       window.clearTimeout(timer);
