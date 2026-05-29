@@ -1650,7 +1650,7 @@ function WorkerDetailDialog({
           ) : null}
         <textarea
           className="composer-input"
-          rows={3}
+          rows={2}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onPaste={handlePaste}
