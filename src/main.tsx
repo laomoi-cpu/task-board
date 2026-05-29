@@ -317,9 +317,7 @@ function App() {
   const activeTasks = tasks.filter(
     (task) => task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_REVIEW_IN_PROGRESS,
   );
-  const attentionTasks = tasks.filter(
-    (task) => task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW || task.status === TASK_STATUS_MERGED,
-  );
+  const attentionTasks = tasks.filter(isTaskAttention);
   const waitingTasks = tasks.filter((task) => !activeTasks.includes(task) && !attentionTasks.includes(task));
 
   return (
@@ -380,12 +378,16 @@ function App() {
         <div className="worker-grid">
           {workers.map((worker) => {
             const workerTasks = tasks.filter((task) => task.status !== TASK_STATUS_COMPLETED && taskBelongsToWorker(task, worker));
+            const hasAttentionTask = workerTasks.some(isTaskAttention);
             return (
               <button className={`worker-tile ${worker.status}`} key={worker.id} onClick={() => setActiveWorker(worker)}>
                 <span className="worker-avatar">
                   <Bot size={24} />
                 </span>
-                <strong>{worker.name}</strong>
+                <span className="worker-title">
+                  <strong>{worker.name}</strong>
+                  {hasAttentionTask ? <span className="worker-attention-dot" title="有关联任务需要确认" /> : null}
+                </span>
                 <small>{worker.workDir}</small>
                 {workerTasks.length ? (
                   <span className="worker-task-list">
@@ -1915,6 +1917,10 @@ function taskBelongsToWorker(task: Task, worker: Worker) {
   if (task.workerId) return task.workerId === worker.id;
   if (task.sessionId && worker.sessionId && task.sessionId === worker.sessionId) return true;
   return worker.assignedTaskIds.includes(task.id);
+}
+
+function isTaskAttention(task: Task) {
+  return task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW || task.status === TASK_STATUS_MERGED;
 }
 
 function isWorkerAssignableForNewTask(worker: Worker, tasks: Task[], currentTaskId?: number) {

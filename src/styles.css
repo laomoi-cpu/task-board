@@ -426,8 +426,28 @@ button:disabled {
   color: #24466e;
 }
 
-.worker-tile strong {
+.worker-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.worker-title strong {
+  min-width: 0;
   font-size: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worker-attention-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #c9333c;
+  box-shadow: 0 0 0 3px rgba(201, 51, 60, 0.12);
 }
 
 .worker-tile small {
