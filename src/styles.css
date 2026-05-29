@@ -589,7 +589,7 @@ button:disabled {
   border-radius: 8px;
   padding: 12px;
   background: #070b11;
-  color: #d6deeb;
+  color: #cccccc;
   font-family: var(--mono-font);
   font-size: 13px;
   line-height: 1.55;
@@ -772,7 +772,7 @@ button:disabled {
 
 .event-content {
   min-width: 0;
-  color: #f2f6fb;
+  color: #cccccc;
   white-space: normal;
 }
 
@@ -789,7 +789,7 @@ button:disabled {
 }
 
 .event-markdown {
-  color: #f2f6fb;
+  color: #cccccc;
 }
 
 .event-md-p {
@@ -809,7 +809,7 @@ button:disabled {
 .event-md-list {
   margin: 5px 0 9px;
   padding-left: 24px;
-  color: #f2f6fb;
+  color: #cccccc;
   white-space: normal;
 }
 
@@ -910,7 +910,7 @@ button:disabled {
 }
 
 .event-assistant {
-  color: #f2f6fb;
+  color: #cccccc;
 }
 
 .event-assistant .event-label {
