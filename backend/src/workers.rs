@@ -164,6 +164,126 @@ impl WorkerManager {
             .map(|worker| worker.snapshot())
     }
 
+    pub async fn ensure_snapshot(&self, id: &str) -> Result<WorkerSnapshot> {
+        Ok(self.ensure_worker_running(id).await?.snapshot())
+    }
+
+    async fn ensure_worker_running(&self, id: &str) -> Result<Arc<Worker>> {
+        if let Some(worker) = self.workers.read().await.get(id).cloned() {
+            if worker.codex().is_running() {
+                return Ok(worker);
+            }
+            self.resume_existing_worker(&worker).await?;
+            return Ok(worker);
+        }
+
+        let persisted = self
+            .store
+            .get(id)?
+            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        let worker = self.start_persisted_worker(persisted).await?;
+        self.workers
+            .write()
+            .await
+            .insert(worker.id.clone(), Arc::clone(&worker));
+        Ok(worker)
+    }
+
+    async fn resume_existing_worker(&self, worker: &Arc<Worker>) -> Result<()> {
+        let persisted = self.store.get(&worker.id)?;
+        let current = worker.codex();
+        let work_dir = persisted
+            .as_ref()
+            .map(|item| PathBuf::from(&item.work_dir))
+            .unwrap_or_else(|| PathBuf::from(current.cwd()));
+        let session_id = persisted
+            .as_ref()
+            .and_then(|item| item.session_id.clone())
+            .or_else(|| current.session_id());
+        let session_path = persisted
+            .as_ref()
+            .and_then(|item| item.session_path.clone())
+            .or_else(|| worker.session_path.read().unwrap().clone());
+        let model = persisted
+            .as_ref()
+            .map(|item| item.model.clone())
+            .unwrap_or_else(|| current.model());
+        let effort = persisted
+            .as_ref()
+            .map(|item| item.effort.clone())
+            .unwrap_or_else(|| current.effort());
+        current.stop();
+        drop(current);
+
+        let codex = CodexAppServer::start(
+            work_dir,
+            session_id,
+            session_path.as_ref().map(PathBuf::from),
+            model,
+            effort,
+        )
+        .await?;
+        {
+            let mut handle = worker.codex.write().unwrap();
+            *handle = codex;
+        }
+        *worker.session_path.write().unwrap() = session_path;
+        let snapshot = worker.snapshot();
+        self.persist_snapshot(&snapshot)?;
+        if let Some(session_id) = snapshot.session_id.as_deref() {
+            self.attach_existing_tasks_by_session(&worker.id, session_id)?;
+        }
+        *worker.assigned_task_ids.write().await =
+            self.tasks.active_task_ids_for_worker(&worker.id)?;
+        Ok(())
+    }
+
+    async fn start_persisted_worker(&self, persisted: PersistedWorker) -> Result<Arc<Worker>> {
+        let work_dir = PathBuf::from(&persisted.work_dir);
+        if !work_dir.is_dir() {
+            return Err(anyhow!(
+                "worker {} workDir does not exist: {}",
+                persisted.id,
+                work_dir.display()
+            ));
+        }
+        let codex = CodexAppServer::start(
+            work_dir,
+            persisted.session_id.clone(),
+            persisted.session_path.as_ref().map(PathBuf::from),
+            persisted.model.clone(),
+            persisted.effort.clone(),
+        )
+        .await?;
+        let worker = Arc::new(Worker {
+            id: persisted.id,
+            name: persisted.name,
+            assigned_task_ids: RwLock::new(Vec::new()),
+            session_path: StdRwLock::new(persisted.session_path),
+            codex: StdRwLock::new(codex),
+        });
+        let snapshot = worker.snapshot();
+        self.persist_snapshot(&snapshot)?;
+        if let Some(session_id) = snapshot.session_id.as_deref() {
+            self.attach_existing_tasks_by_session(&worker.id, session_id)?;
+        }
+        *worker.assigned_task_ids.write().await =
+            self.tasks.active_task_ids_for_worker(&worker.id)?;
+        Ok(worker)
+    }
+
+    fn persist_snapshot(&self, snapshot: &WorkerSnapshot) -> Result<()> {
+        self.store.upsert(&PersistedWorker {
+            id: snapshot.id.clone(),
+            name: snapshot.name.clone(),
+            work_dir: snapshot.work_dir.clone(),
+            session_id: snapshot.session_id.clone(),
+            session_path: snapshot.session_path.clone(),
+            model: snapshot.model.clone(),
+            effort: snapshot.effort.clone(),
+        })
+    }
+
     pub async fn create(&self, input: CreateWorkerRequest) -> Result<WorkerSnapshot> {
         let work_dir = PathBuf::from(&input.work_dir);
         if !work_dir.is_dir() {
@@ -230,13 +350,7 @@ impl WorkerManager {
     }
 
     pub async fn send(&self, id: &str, text: String) -> Result<()> {
-        let worker = self
-            .workers
-            .read()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or_else(|| anyhow!("worker {id} not found"))?;
+        let worker = self.ensure_worker_running(id).await?;
         worker.codex().send_user_message(text)
     }
 
@@ -327,15 +441,10 @@ impl WorkerManager {
             ));
         }
         if input.clear_context {
+            self.ensure_worker_running(worker_id).await?;
             self.restart_worker_new_session(worker_id).await?;
         }
-        let worker = self
-            .workers
-            .read()
-            .await
-            .get(worker_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("worker {worker_id} not found"))?;
+        let worker = self.ensure_worker_running(worker_id).await?;
 
         let old_task = if let Some(task_id) = input.task_id {
             self.tasks.get(task_id)?
@@ -409,13 +518,7 @@ impl WorkerManager {
         if description.is_empty() {
             return Err(anyhow!("transfer description is required"));
         }
-        let worker = self
-            .workers
-            .read()
-            .await
-            .get(&input.worker_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("worker {} not found", input.worker_id))?;
+        let worker = self.ensure_worker_running(&input.worker_id).await?;
         let old_task = self
             .tasks
             .get(task_id)?

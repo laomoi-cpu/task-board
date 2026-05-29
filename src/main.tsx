@@ -20,6 +20,7 @@ import {
   Send,
   SquareTerminal,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import "./styles.css";
@@ -809,6 +810,7 @@ function TaskNextStepDialog({
   async function mergeTask() {
     const currentWorkerName = workerNameForTask(task, workers);
     if (!window.confirm(`确认让 ${currentWorkerName} 合并 TASK-${task.id} 到 master?`)) return;
+    if (!window.confirm(`第二次确认：合并可能修改 master，并可能需要处理冲突。确认发送合并指令？`)) return;
     setSaving(true);
     try {
       await api<Task>(`/tasks/${task.id}/merge`, { method: "POST" });
@@ -1287,6 +1289,7 @@ function WorkerDetailDialog({
 
   async function rebuildWorktree() {
     if (!window.confirm(`确认重建 worker ${currentWorker.name} 的 worktree?`)) return;
+    if (!window.confirm(`第二次确认：这会停止当前 Codex，并重置该 worker 的 worktree。确认继续？`)) return;
     setBusy(true);
     try {
       const job = await api<WorkerCreationJob>(`/workers/${currentWorker.id}/rebuild-worktree`, { method: "POST" });
@@ -1402,7 +1405,7 @@ function WorkerDetailDialog({
             disabled={busy}
             title="重建 worktree 并重启 Codex"
           >
-            <RefreshCw size={16} />
+            <Wrench size={16} />
           </button>
           <button
             className="icon-button small-icon"

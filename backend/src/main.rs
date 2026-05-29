@@ -21,7 +21,7 @@ use std::{
     process::Stdio,
     sync::Arc,
 };
-use task_store::{TaskCreate, TaskPatch, TaskStatus, TaskStore};
+use task_store::{TaskCreate, TaskPatch, TaskStore};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -414,31 +414,44 @@ async fn merge_task(
         .worker_id
         .clone()
         .ok_or_else(|| ApiError::bad_request(format!("task {id} has no worker")))?;
-    let worker = state
-        .workers
-        .get(&worker_id)
-        .await
-        .ok_or_else(|| ApiError::not_found(format!("worker {worker_id} not found")))?;
-    let merge_log = merge_worker_to_master(id, Path::new(&worker.work_dir)).await?;
-    let mut detail = task.detail.clone().unwrap_or_default();
-    if !detail.trim().is_empty() {
-        detail.push_str("\n\n");
-    }
-    detail.push_str("合并记录:\n");
-    detail.push_str(&merge_log);
-    let merged = state
-        .tasks
-        .update(
-            id,
-            TaskPatch {
-                status: Some(TaskStatus::Merged),
-                detail: Some(Some(detail)),
-                ..TaskPatch::default()
-            },
-        )?
-        .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
-    state.workers.refresh_task_membership(id).await?;
-    Ok(Json(json!({ "ok": true, "data": merged })))
+    let worker = state.workers.ensure_snapshot(&worker_id).await?;
+    let api_base = task_api_base_url();
+    let instruction = format!(
+        r#"请合并 TASK-{task_id} 到本地 master。
+
+任务信息:
+- TASK-{task_id}: {brief}
+- 当前任务状态: {status}
+- 当前任务工作目录: {task_work_dir}
+- worker 工作目录: {worker_work_dir}
+- session: {session_id}
+
+执行要求:
+1. 在 worker 工作目录确认所有任务相关实现和测试已经提交；如果有未提交改动，先整理并提交。
+2. 切换到 C:\projects\mgame 的本地 master，不要使用远程 master 作为基准。
+3. 将该 worker worktree 当前任务分支/提交合并到本地 master；如果有冲突，处理冲突并完成合并提交。
+4. 合并成功后，调用 Task Board HTTP API 把 TASK-{task_id} 状态更新为 已合并，并把合并 revision 和简短合并结果写入 detail。
+   PATCH {api_base}/api/tasks/{task_id}
+5. 如果合并失败或需要用户介入，不要把任务状态改为 已合并；把任务状态改为 计划待确认，并在 detail 写清楚原因。
+
+注意: 这个指令来自任务看板的“合并到 master”按钮，请直接执行，不要新建任务。"#,
+        task_id = id,
+        brief = task.brief,
+        status = task.status,
+        task_work_dir = task.work_dir.as_deref().unwrap_or("-"),
+        worker_work_dir = worker.work_dir,
+        session_id = task.session_id.as_deref().unwrap_or("-"),
+        api_base = api_base,
+    );
+    state.workers.send(&worker_id, instruction).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "sent": true,
+            "workerId": worker_id,
+            "taskId": id,
+        },
+    })))
 }
 
 async fn start_assignment_job(
@@ -448,18 +461,9 @@ async fn start_assignment_job(
     if input.brief.trim().is_empty() {
         return Err(ApiError::bad_request("brief is required"));
     }
-    if state.workers.get(&input.worker_id).await.is_none() {
-        return Err(ApiError::not_found(format!(
-            "worker {} not found",
-            input.worker_id
-        )));
-    }
+    let worker = state.workers.ensure_snapshot(&input.worker_id).await?;
 
     let target = if input.create_worktree {
-        let worker =
-            state.workers.get(&input.worker_id).await.ok_or_else(|| {
-                ApiError::not_found(format!("worker {} not found", input.worker_id))
-            })?;
         Some(worktree_target_name(Path::new(&worker.work_dir))?)
     } else {
         None
@@ -913,66 +917,6 @@ async fn recreate_worker_worktree(jobs: &JobProgress, job_id: &str, work_dir: &P
     Ok(())
 }
 
-async fn merge_worker_to_master(task_id: i64, work_dir: &Path) -> Result<String> {
-    let source = strip_windows_extended_prefix(
-        &work_dir
-            .canonicalize()
-            .unwrap_or_else(|_| work_dir.to_path_buf()),
-    );
-    if !source.is_dir() {
-        return Err(anyhow!(
-            "worker workDir does not exist: {}",
-            source.display()
-        ));
-    }
-    let repo = projects_root().join("mgame");
-    let mut log = Vec::new();
-
-    let source_branch = git_capture(&source, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    let source_branch = source_branch.trim().to_string();
-    let source_commit = git_capture(&source, &["rev-parse", "HEAD"]).await?;
-    let source_commit = source_commit.trim().to_string();
-    let dirty = git_capture(&source, &["status", "--porcelain"]).await?;
-    if !dirty.trim().is_empty() {
-        return Err(anyhow!(
-            "worker worktree has uncommitted changes; commit or discard them before merge:\n{}",
-            dirty.trim()
-        ));
-    }
-    let main_dirty = git_capture(&repo, &["status", "--porcelain"]).await?;
-    if !main_dirty.trim().is_empty() {
-        return Err(anyhow!(
-            "master repo has uncommitted changes; commit or discard them before merge:\n{}",
-            main_dirty.trim()
-        ));
-    }
-
-    log.push(format!("source worktree: {}", source.display()));
-    log.push(format!("source branch: {source_branch}"));
-    log.push(format!("source commit: {source_commit}"));
-    log.push(git_capture(&repo, &["rev-parse", "--verify", "master^{commit}"]).await?);
-    log.push(git_capture(&repo, &["switch", "master"]).await?);
-    log.push(
-        git_capture(
-            &repo,
-            &[
-                "merge",
-                "--no-ff",
-                &source_commit,
-                "-m",
-                &format!("Merge TASK-{task_id} from {source_branch}"),
-            ],
-        )
-        .await?,
-    );
-    Ok(log
-        .into_iter()
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n"))
-}
-
 #[derive(Debug)]
 struct SafeWorktreeTarget {
     path: PathBuf,
@@ -1148,29 +1092,6 @@ async fn git_output(repo: &Path, args: &[&str]) -> Result<String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-async fn git_capture(repo: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .await
-        .with_context(|| format!("failed to run git {}", args.join(" ")))?;
-    let mut text = String::new();
-    text.push_str(&String::from_utf8_lossy(&output.stdout));
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if !output.status.success() {
-        return Err(anyhow!(
-            "git -C {} {} exited with {}:\n{}",
-            repo.display(),
-            args.join(" "),
-            output.status,
-            text.trim()
-        ));
-    }
-    Ok(text)
 }
 
 async fn read_process_lines(

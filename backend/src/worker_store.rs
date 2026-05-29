@@ -97,6 +97,31 @@ impl WorkerStore {
             .map_err(Into::into)
     }
 
+    pub fn get(&self, id: &str) -> Result<Option<PersistedWorker>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, name, work_dir, session_id, session_path, model, effort
+            FROM workers
+            WHERE id = ?1
+            "#,
+        )?;
+        let mut rows = stmt.query([id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(PersistedWorker {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                work_dir: row.get(2)?,
+                session_id: row.get(3)?,
+                session_path: row.get(4)?,
+                model: normalize_model(&row.get::<_, String>(5)?),
+                effort: normalize_effort(&row.get::<_, String>(6)?),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn upsert(&self, worker: &PersistedWorker) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().unwrap();
