@@ -158,6 +158,8 @@ const DEFAULT_CODEX_MODEL = "gpt-5.5";
 const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
 const DEFAULT_CODEX_EFFORT = "high";
 const CODEX_EFFORT_OPTIONS = ["medium", "high", "xhigh"];
+const TASK_STATUS_DRAFT: TaskStatus = "\u8349\u7a3f";
+const TASK_STATUS_CLAIMABLE: TaskStatus = "\u5f85\u9886\u53d6";
 const TASK_STATUS_IN_PROGRESS: TaskStatus = "\u8fdb\u884c\u4e2d";
 const TASK_STATUS_REVIEW_PENDING: TaskStatus = "\u5f85\u5ba1\u6838";
 const TASK_STATUS_REVIEW_IN_PROGRESS: TaskStatus = "\u5ba1\u6838\u4e2d";
@@ -441,7 +443,8 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
     (task) => task.status === TASK_STATUS_IN_PROGRESS || task.status === TASK_STATUS_REVIEW_IN_PROGRESS,
   );
   const attentionTasks = tasks.filter(isTaskAttention);
-  const waitingTasks = tasks.filter((task) => !activeTasks.includes(task) && !attentionTasks.includes(task));
+  const claimableTasks = tasks.filter((task) => task.status === TASK_STATUS_CLAIMABLE);
+  const draftTasks = tasks.filter((task) => task.status === TASK_STATUS_DRAFT);
 
   return (
     <main className="app-shell">
@@ -496,7 +499,8 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                 onEdit={setNextStepTask}
                 onOpenWorker={(worker) => setActiveView(worker.id)}
               />
-              <TaskLane title="草稿" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+              <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+              <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
             </div>
           </section>
         </section>
@@ -888,7 +892,7 @@ function TaskDialog({
           body: JSON.stringify({
             brief,
             detail: detail || null,
-            status: "草稿",
+            status: TASK_STATUS_DRAFT,
             assignee: null,
             workerId: null,
             sessionId: null,
@@ -902,7 +906,44 @@ function TaskDialog({
           body: JSON.stringify({
             brief,
             detail: detail || null,
-            status: "草稿",
+            status: TASK_STATUS_DRAFT,
+          }),
+        });
+      }
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function markClaimable() {
+    if (!brief.trim()) return;
+    setSaving(true);
+    try {
+      if (task) {
+        await api(`/tasks/${task.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            brief,
+            detail: detail || null,
+            status: TASK_STATUS_CLAIMABLE,
+            assignee: null,
+            workerId: null,
+            sessionId: null,
+            workDir: null,
+            gitBranch: null,
+          }),
+        });
+      } else {
+        await api("/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            brief,
+            detail: detail || null,
+            status: TASK_STATUS_CLAIMABLE,
           }),
         });
       }
@@ -1004,7 +1045,7 @@ function TaskDialog({
         <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
           {saving ? "处理中" : "人工分配"}
         </button>
-        <button className="automation-button" disabled title="预留功能">
+        <button className="automation-button" disabled={saving || !brief.trim()} onClick={() => void markClaimable()} title="转为待领取">
           自动分配
         </button>
       </DialogActions>
