@@ -1399,6 +1399,11 @@ button:disabled {
   line-height: 1.5;
 }
 
+.user-input-card.queued {
+  border-color: #f0c16d;
+  background: #fff8e6;
+}
+
 .user-input-card > span {
   display: grid;
   place-items: center;
@@ -1415,6 +1420,20 @@ button:disabled {
   min-width: 0;
   max-height: 180px;
   overflow: auto;
+}
+
+.user-input-card em {
+  display: inline-block;
+  margin: 0 6px 4px 0;
+  border: 1px solid #d49b31;
+  border-radius: 999px;
+  padding: 1px 6px;
+  background: #fff2cc;
+  color: #8a5a00;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 800;
+  text-transform: uppercase;
 }
 
 .workspace-modal .terminal-controls {

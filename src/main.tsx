@@ -93,6 +93,17 @@ type ComposerAttachment = {
   source: "paste" | "drop";
 };
 
+type UserInputListItem = {
+  id?: string;
+  text: string;
+  queued?: boolean;
+};
+
+type QueuedWorkerMessage = {
+  id: string;
+  text: string;
+};
+
 type AssignmentJobStatus = "running" | "succeeded" | "failed";
 
 type AssignmentJob = {
@@ -1759,18 +1770,24 @@ function UserInputList({
   emptyText,
   full = false,
 }: {
-  inputs: string[];
+  inputs: Array<string | UserInputListItem>;
   emptyText: string;
   full?: boolean;
 }) {
   return (
     <div className={`user-input-list ${full ? "full" : ""}`}>
-      {inputs.map((input, index) => (
-        <article className="user-input-card" key={`${index}-${input}`}>
-          <span>{index + 1}</span>
-          <div>{renderEventText(input)}</div>
-        </article>
-      ))}
+      {inputs.map((input, index) => {
+        const item = typeof input === "string" ? { text: input } : input;
+        return (
+          <article className={`user-input-card ${item.queued ? "queued" : ""}`} key={item.id ?? `${index}-${item.text}`}>
+            <span>{index + 1}</span>
+            <div>
+              {item.queued ? <em>queue</em> : null}
+              {renderEventText(item.text)}
+            </div>
+          </article>
+        );
+      })}
       {!inputs.length ? <div className="empty-row">{emptyText}</div> : null}
     </div>
   );
@@ -1992,19 +2009,40 @@ function WorkerDetailDialog({
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
   const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
+  const [queuedMessages, setQueuedMessages] = React.useState<QueuedWorkerMessage[]>([]);
   const [attachmentBusy, setAttachmentBusy] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const eventRef = React.useRef<HTMLDivElement | null>(null);
   const dragDepthRef = React.useRef(0);
+  const currentWorkerRef = React.useRef(worker);
+  const queuedMessagesRef = React.useRef<QueuedWorkerMessage[]>([]);
+  const flushingQueueRef = React.useRef(false);
   const recentUserInputs = React.useMemo(() => userInputsFromEvents(events).slice(-10), [events]);
+  const queuedUserInputs = React.useMemo(
+    () => queuedMessages.map((item) => ({ id: item.id, text: item.text, queued: true })),
+    [queuedMessages],
+  );
+  const visibleUserInputs = React.useMemo(
+    () => [...recentUserInputs.map((item) => ({ text: item })), ...queuedUserInputs].slice(-10),
+    [queuedUserInputs, recentUserInputs],
+  );
+  const allVisibleUserInputs = React.useMemo(
+    () => [...allUserInputs.map((item) => ({ text: item })), ...queuedUserInputs],
+    [allUserInputs, queuedUserInputs],
+  );
 
   React.useEffect(() => {
     setCurrentWorker(worker);
+    currentWorkerRef.current = worker;
     setModel(worker.model || DEFAULT_CODEX_MODEL);
     setEffort(worker.effort || DEFAULT_CODEX_EFFORT);
   }, [worker]);
+
+  React.useEffect(() => {
+    queuedMessagesRef.current = queuedMessages;
+  }, [queuedMessages]);
 
   React.useEffect(() => {
     if (!rebuildJob || rebuildJob.status !== "running") return;
@@ -2045,6 +2083,7 @@ function WorkerDetailDialog({
     ]);
     setEvents(next);
     setCurrentWorker(nextWorker);
+    currentWorkerRef.current = nextWorker;
   }, [worker.id]);
 
   const loadHistory = React.useCallback(async () => {
@@ -2080,9 +2119,46 @@ function WorkerDetailDialog({
     if (active && historyOpen) void loadHistory();
   }, [active, historyOpen, loadHistory]);
 
+  const flushQueuedMessage = React.useCallback(async () => {
+    const nextMessage = queuedMessagesRef.current[0];
+    const latestWorker = currentWorkerRef.current;
+    if (!nextMessage || flushingQueueRef.current || !latestWorker.running || latestWorker.status === "working") return;
+    flushingQueueRef.current = true;
+    setBusy(true);
+    try {
+      await api(`/workers/${worker.id}/send`, {
+        method: "POST",
+        body: JSON.stringify({ text: nextMessage.text }),
+      });
+      setQueuedMessages((current) => current.filter((item) => item.id !== nextMessage.id));
+      await refresh();
+      onChanged();
+      setError("");
+      window.setTimeout(() => void flushQueuedMessage(), 1200);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      flushingQueueRef.current = false;
+      setBusy(false);
+    }
+  }, [onChanged, refresh, worker.id]);
+
+  React.useEffect(() => {
+    if (!active || !queuedMessages.length || currentWorker.status === "working" || !currentWorker.running) return;
+    void flushQueuedMessage();
+  }, [active, currentWorker.running, currentWorker.status, flushQueuedMessage, queuedMessages.length]);
+
   async function send() {
     const message = buildComposerMessage(text, attachments);
     if (!message.trim()) return;
+    if (currentWorker.status === "working" || queuedMessagesRef.current.length > 0) {
+      setQueuedMessages((current) => [...current, { id: newId(), text: message }]);
+      setText("");
+      setAttachments([]);
+      setError("");
+      if (currentWorker.status !== "working") window.setTimeout(() => void flushQueuedMessage(), 0);
+      return;
+    }
     setBusy(true);
     try {
       await api(`/workers/${worker.id}/send`, {
@@ -2406,7 +2482,7 @@ function WorkerDetailDialog({
               <History size={14} />
             </button>
           </header>
-          <UserInputList inputs={recentUserInputs} emptyText="暂无用户输入" />
+          <UserInputList inputs={visibleUserInputs} emptyText="暂无用户输入" />
         </aside>
       </div>
       <footer className="terminal-controls">
@@ -2515,7 +2591,7 @@ function WorkerDetailDialog({
     ) : null}
     {userInputsOpen ? (
       <Modal title="全部用户输入" subtitle={currentWorker.sessionId || "无 session"} onClose={() => setUserInputsOpen(false)} wide>
-        <UserInputList inputs={allUserInputs} emptyText="暂无用户输入" full />
+        <UserInputList inputs={allVisibleUserInputs} emptyText="暂无用户输入" full />
       </Modal>
     ) : null}
     </>
