@@ -1071,10 +1071,14 @@ function TaskNextStepDialog({
   );
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
+  const [confirmNote, setConfirmNote] = React.useState("");
   const [recentMessages, setRecentMessages] = React.useState<string[]>([]);
   const [allMessages, setAllMessages] = React.useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [loadingMessages, setLoadingMessages] = React.useState(false);
+  const isReviewPending = task.status === TASK_STATUS_REVIEW_PENDING;
+  const isPlanReview = task.status === TASK_STATUS_PLAN_REVIEW;
+  const hideTransferControls = isReviewPending || isPlanReview;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -1126,6 +1130,59 @@ function TaskNextStepDialog({
         body: JSON.stringify({
           workerId,
           description,
+        }),
+      });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function markReviewed() {
+    setSaving(true);
+    try {
+      await api(`/tasks/${task.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: TASK_STATUS_MERGE_PENDING,
+        }),
+      });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmPlan() {
+    if (!currentWorkerId) {
+      setError("任务没有关联 worker，无法继续发送确认意见");
+      return;
+    }
+    setSaving(true);
+    try {
+      const note = confirmNote.trim();
+      const message = [
+        `TASK-${task.id} 人工已确认，继续执行。`,
+        `任务状态将切回进行中。`,
+        "",
+        "修改意见:",
+        note || "无",
+      ].join("\n");
+      await api(`/workers/${currentWorkerId}/send`, {
+        method: "POST",
+        body: JSON.stringify({ text: message }),
+      });
+      await api(`/tasks/${task.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: TASK_STATUS_IN_PROGRESS,
+          detail: note ? `${task.detail || ""}\n\n人工确认修改意见:\n${note}`.trim() : task.detail,
         }),
       });
       onDone();
@@ -1193,35 +1250,73 @@ function TaskNextStepDialog({
           </div>
           <SessionMessageList messages={recentMessages} emptyText={task.sessionId ? "暂无会话消息" : "任务未关联 session"} />
         </div>
-        <label>
-          <span>转交给</span>
-          <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
-            <option value="">选择 worker</option>
-            {idleWorkers.map((worker) => (
-              <option value={worker.id} key={worker.id}>
-                {worker.name} - {worker.workDir}
-              </option>
-            ))}
-          </select>
-        </label>
-        {!idleWorkers.length ? <div className="empty-row">当前没有空闲 worker</div> : null}
-        <label>
-          <span>转交描述</span>
-          <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={8} />
-        </label>
+        {isPlanReview ? (
+          <label>
+            <span>修改意见</span>
+            <textarea value={confirmNote} onChange={(event) => setConfirmNote(event.target.value)} rows={6} />
+          </label>
+        ) : null}
+        {!hideTransferControls ? (
+          <>
+            <label>
+              <span>转交给</span>
+              <select value={workerId} onChange={(event) => setWorkerId(event.target.value)}>
+                <option value="">选择 worker</option>
+                {idleWorkers.map((worker) => (
+                  <option value={worker.id} key={worker.id}>
+                    {worker.name} - {worker.workDir}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!idleWorkers.length ? <div className="empty-row">当前没有空闲 worker</div> : null}
+            <label>
+              <span>转交描述</span>
+              <textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={8} />
+            </label>
+          </>
+        ) : null}
       </div>
       <DialogActions>
-        <button onClick={onClose} disabled={saving}>取消</button>
-        <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
-          关闭任务
-        </button>
-        <button disabled={saving || !currentWorkerId} onClick={() => void mergeTask()}>
-          <GitMerge size={15} />
-          合并到 master
-        </button>
-        <button className="primary-button" disabled={saving || !workerId || !description.trim()} onClick={() => void transferTask()}>
-          转交给 worker
-        </button>
+        {isReviewPending ? (
+          <>
+            <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
+              关闭任务
+            </button>
+            <button className="primary-button" disabled={saving} onClick={() => void markReviewed()}>
+              人工已审核
+            </button>
+            <button disabled title="预留功能">
+              自动审核
+            </button>
+          </>
+        ) : isPlanReview ? (
+          <>
+            <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
+              关闭任务
+            </button>
+            <button className="primary-button" disabled={saving || !currentWorkerId} onClick={() => void confirmPlan()}>
+              人工已确认
+            </button>
+            <button disabled title="预留功能">
+              自动确认
+            </button>
+          </>
+        ) : (
+          <>
+            <button onClick={onClose} disabled={saving}>取消</button>
+            <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
+              关闭任务
+            </button>
+            <button disabled={saving || !currentWorkerId} onClick={() => void mergeTask()}>
+              <GitMerge size={15} />
+              合并到 master
+            </button>
+            <button className="primary-button" disabled={saving || !workerId || !description.trim()} onClick={() => void transferTask()}>
+              转交给 worker
+            </button>
+          </>
+        )}
       </DialogActions>
     </Modal>
     {historyOpen ? (
