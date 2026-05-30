@@ -15,6 +15,9 @@ use std::{
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+const TASKTODO_SKILL_BOOTSTRAP_PROMPT: &str =
+    "请使用 skill tasktodo 处理后续任务状态更新和任务记录。";
+
 #[derive(Clone)]
 pub struct WorkerManager {
     workers: Arc<RwLock<HashMap<String, Arc<Worker>>>>,
@@ -332,6 +335,9 @@ impl WorkerManager {
             self.attach_existing_tasks_by_session(&id, session_id)?;
         }
         *worker.assigned_task_ids.write().await = self.tasks.active_task_ids_for_worker(&id)?;
+        worker
+            .codex()
+            .send_user_message(TASKTODO_SKILL_BOOTSTRAP_PROMPT.to_string())?;
         self.workers.write().await.insert(id, worker);
         Ok(snapshot)
     }

@@ -1754,6 +1754,28 @@ function SessionMessageList({
   );
 }
 
+function UserInputList({
+  inputs,
+  emptyText,
+  full = false,
+}: {
+  inputs: string[];
+  emptyText: string;
+  full?: boolean;
+}) {
+  return (
+    <div className={`user-input-list ${full ? "full" : ""}`}>
+      {inputs.map((input, index) => (
+        <article className="user-input-card" key={`${index}-${input}`}>
+          <span>{index + 1}</span>
+          <div>{renderEventText(input)}</div>
+        </article>
+      ))}
+      {!inputs.length ? <div className="empty-row">{emptyText}</div> : null}
+    </div>
+  );
+}
+
 function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [name, setName] = React.useState("");
   const [workDir, setWorkDir] = React.useState(DEFAULT_WORK_DIR);
@@ -1962,6 +1984,9 @@ function WorkerDetailDialog({
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
+  const [userInputsOpen, setUserInputsOpen] = React.useState(false);
+  const [allUserInputs, setAllUserInputs] = React.useState<string[]>([]);
+  const [loadingUserInputs, setLoadingUserInputs] = React.useState(false);
   const [rebuildJob, setRebuildJob] = React.useState<WorkerCreationJob | null>(null);
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
@@ -1973,6 +1998,7 @@ function WorkerDetailDialog({
   const [error, setError] = React.useState("");
   const eventRef = React.useRef<HTMLDivElement | null>(null);
   const dragDepthRef = React.useRef(0);
+  const recentUserInputs = React.useMemo(() => userInputsFromEvents(events).slice(-10), [events]);
 
   React.useEffect(() => {
     setCurrentWorker(worker);
@@ -2023,6 +2049,19 @@ function WorkerDetailDialog({
 
   const loadHistory = React.useCallback(async () => {
     setHistory(await api<WorkerTaskHistory[]>(`/workers/${worker.id}/tasks`));
+  }, [worker.id]);
+
+  const openAllUserInputs = React.useCallback(async () => {
+    setLoadingUserInputs(true);
+    try {
+      setAllUserInputs(await api<string[]>(`/workers/${worker.id}/user-inputs`));
+      setUserInputsOpen(true);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoadingUserInputs(false);
+    }
   }, [worker.id]);
 
   React.useEffect(() => {
@@ -2342,22 +2381,33 @@ function WorkerDetailDialog({
           {!history.length ? <div className="empty-row">暂无历史任务</div> : null}
         </div>
       ) : null}
-      <div className="worker-events" ref={eventRef}>
-        {events.map((event, index) => {
-          const parts = splitEventLine(event);
-          return (
-            <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
-              <span className="event-label">{parts.label}</span>
-              <div className="event-content">{renderEventText(parts.text)}</div>
+      <div className="worker-session-layout">
+        <div className="worker-events" ref={eventRef}>
+          {events.map((event, index) => {
+            const parts = splitEventLine(event);
+            return (
+              <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
+                <span className="event-label">{parts.label}</span>
+                <div className="event-content">{renderEventText(parts.text)}</div>
+              </div>
+            );
+          })}
+          {currentWorker.status === "working" ? (
+            <div className="working-line">
+              Working {formatDuration(currentWorker.workingSinceMs ?? 0)}
             </div>
-          );
-        })}
-        {currentWorker.status === "working" ? (
-          <div className="working-line">
-            Working {formatDuration(currentWorker.workingSinceMs ?? 0)}
-          </div>
-        ) : null}
-        {!events.length ? <div className="empty-row">暂无交互内容</div> : null}
+          ) : null}
+          {!events.length ? <div className="empty-row">暂无交互内容</div> : null}
+        </div>
+        <aside className="worker-user-inputs">
+          <header>
+            <strong>最近用户输入</strong>
+            <button className="title-icon-button" onClick={() => void openAllUserInputs()} disabled={loadingUserInputs || !currentWorker.sessionId} title="显示全部用户输入">
+              <History size={14} />
+            </button>
+          </header>
+          <UserInputList inputs={recentUserInputs} emptyText="暂无用户输入" />
+        </aside>
       </div>
       <footer className="terminal-controls">
         <div className="composer-settings">
@@ -2462,6 +2512,11 @@ function WorkerDetailDialog({
           if (rebuildJob.status !== "running") setRebuildJob(null);
         }}
       />
+    ) : null}
+    {userInputsOpen ? (
+      <Modal title="全部用户输入" subtitle={currentWorker.sessionId || "无 session"} onClose={() => setUserInputsOpen(false)} wide>
+        <UserInputList inputs={allUserInputs} emptyText="暂无用户输入" full />
+      </Modal>
     ) : null}
     </>
   );
@@ -2703,6 +2758,13 @@ function workerStatusLabel(status: WorkerStatus) {
     default:
       return "Idle";
   }
+}
+
+function userInputsFromEvents(events: string[]) {
+  return events
+    .filter((event) => event.startsWith("User:"))
+    .map((event) => splitEventLine(event).text.trim())
+    .filter(Boolean);
 }
 
 function buildAutoReviewInstruction(taskId: number) {

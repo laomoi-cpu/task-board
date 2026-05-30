@@ -241,6 +241,7 @@ async fn main() -> Result<()> {
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
         .route("/api/workers/:id/events", get(worker_events))
+        .route("/api/workers/:id/user-inputs", get(worker_user_inputs))
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
         .route("/api/workers/:id/interrupt", post(interrupt_worker))
@@ -716,6 +717,38 @@ async fn worker_events(
         "ok": true,
         "data": state.workers.events(&id).await.ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?,
     })))
+}
+
+async fn worker_user_inputs(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state
+        .workers
+        .get(&id)
+        .await
+        .ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?;
+    let session_id = worker
+        .active_session_id
+        .as_deref()
+        .or(worker.session_id.as_deref())
+        .ok_or_else(|| ApiError::bad_request(format!("worker {id} has no session")))?;
+    let inputs = sessions::read_session_events(session_id, 0)?
+        .into_iter()
+        .filter_map(|event| user_input_text(&event))
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "ok": true,
+        "data": inputs,
+    })))
+}
+
+fn user_input_text(event: &str) -> Option<String> {
+    event
+        .strip_prefix("User:")
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 async fn worker_tasks(

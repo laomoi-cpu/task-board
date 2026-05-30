@@ -1314,6 +1314,14 @@ button:disabled {
   white-space: nowrap;
 }
 
+.worker-session-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .worker-events {
   height: calc(100vh - 235px);
   min-height: 500px;
@@ -1327,11 +1335,86 @@ button:disabled {
   line-height: 1.72;
 }
 
+.worker-session-layout .worker-events {
+  height: auto;
+  min-height: 0;
+}
+
 .workspace-modal .worker-events {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
   overscroll-behavior: contain;
+}
+
+.worker-user-inputs {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid #d3dce8;
+  border-radius: 8px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+
+.worker-user-inputs header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 8px 6px 10px;
+  border-bottom: 1px solid #dbe3ed;
+}
+
+.worker-user-inputs strong {
+  font-size: 13px;
+}
+
+.user-input-list {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px;
+}
+
+.user-input-list.full {
+  max-height: min(720px, 72vh);
+}
+
+.user-input-card {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  padding: 8px;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.user-input-card > span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #e8eef6;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.user-input-card > div {
+  min-width: 0;
+  max-height: 180px;
+  overflow: auto;
 }
 
 .workspace-modal .terminal-controls {
@@ -1887,6 +1970,14 @@ button:disabled {
   .worker-events {
     font-size: 15px;
     line-height: 1.62;
+  }
+
+  .worker-session-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .worker-user-inputs {
+    max-height: 180px;
   }
 
   .event-line {
