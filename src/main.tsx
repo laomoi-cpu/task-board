@@ -523,7 +523,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
               <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
               <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
             </div>
-            <SmartControlPanel />
+            <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
           </section>
         </section>
         {workers.map((worker) => (
@@ -776,13 +776,23 @@ function MobilePairingScreen({ onPaired }: { onPaired: (config: PairingConfig) =
   );
 }
 
-function SmartControlPanel() {
+function SmartControlPanel({
+  tasks,
+  workers,
+  onChanged,
+}: {
+  tasks: Task[];
+  workers: Worker[];
+  onChanged: () => Promise<void>;
+}) {
   const [autoAssign, setAutoAssign] = React.useState(true);
   const [autoReview, setAutoReview] = React.useState(false);
   const [autoMerge, setAutoMerge] = React.useState(false);
   const [intervalSeconds, setIntervalSeconds] = React.useState(15);
   const [running, setRunning] = React.useState(false);
   const [logs, setLogs] = React.useState<string[]>(() => loadSmartControlLogs());
+  const cycleRunningRef = React.useRef(false);
+  const latestStateRef = React.useRef({ tasks, workers, autoAssign, autoReview, autoMerge, onChanged });
   const visibleLogs = logs.slice(-SMART_CONTROL_VISIBLE_LOG_LIMIT);
   const options = React.useMemo(
     () =>
@@ -803,13 +813,101 @@ function SmartControlPanel() {
   }, [logs]);
 
   React.useEffect(() => {
+    latestStateRef.current = { tasks, workers, autoAssign, autoReview, autoMerge, onChanged };
+  }, [tasks, workers, autoAssign, autoReview, autoMerge, onChanged]);
+
+  const runCycle = React.useCallback(async () => {
+    if (cycleRunningRef.current) {
+      appendLog("上一轮检查仍在执行，跳过本轮");
+      return;
+    }
+    cycleRunningRef.current = true;
+    let actionCount = 0;
+    try {
+      const snapshot = latestStateRef.current;
+      appendLog(`开始检查: ${options.length ? options.join(" / ") : "未启用任何自动项"}`);
+
+      if (snapshot.autoReview) {
+        const reviewTasks = snapshot.tasks.filter((task) => task.status === TASK_STATUS_REVIEW_PENDING);
+        for (const task of reviewTasks) {
+          const worker = workerForTask(task, snapshot.workers);
+          if (!worker || worker.status !== "idle" || !taskBelongsToWorker(task, worker)) {
+            appendLog(`TASK-${task.id} 自动审核跳过: worker 不空闲或未关联当前任务`);
+            continue;
+          }
+          await api(`/workers/${worker.id}/send`, {
+            method: "POST",
+            body: JSON.stringify({ text: buildAutoReviewInstruction(task.id) }),
+          });
+          await api(`/tasks/${task.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: TASK_STATUS_REVIEW_IN_PROGRESS }),
+          });
+          actionCount += 1;
+          appendLog(`TASK-${task.id} 已发送自动审核给 ${worker.name}`);
+        }
+      }
+
+      if (snapshot.autoMerge) {
+        const mergeTasks = snapshot.tasks.filter((task) => task.status === TASK_STATUS_MERGE_PENDING);
+        for (const task of mergeTasks) {
+          const worker = workerForTask(task, snapshot.workers);
+          if (!worker || worker.status !== "idle" || !taskBelongsToWorker(task, worker)) {
+            appendLog(`TASK-${task.id} 自动合并跳过: worker 不空闲或未关联当前任务`);
+            continue;
+          }
+          await api(`/tasks/${task.id}/merge`, { method: "POST" });
+          actionCount += 1;
+          appendLog(`TASK-${task.id} 已发送自动合并给 ${worker.name}`);
+        }
+      }
+
+      if (snapshot.autoAssign) {
+        const claimableTasks = snapshot.tasks.filter((task) => task.status === TASK_STATUS_CLAIMABLE);
+        const freeWorkers = snapshot.workers.filter((worker) => isWorkerAssignableForNewTask(worker, snapshot.tasks));
+        const assignCount = Math.min(claimableTasks.length, freeWorkers.length);
+        for (let index = 0; index < assignCount; index += 1) {
+          const task = claimableTasks[index];
+          const worker = freeWorkers[index];
+          await api(`/workers/${worker.id}/assign-task`, {
+            method: "POST",
+            body: JSON.stringify({
+              taskId: task.id,
+              brief: task.brief,
+              detail: task.detail || null,
+              createWorktree: false,
+              clearContext: true,
+            }),
+          });
+          actionCount += 1;
+          appendLog(`TASK-${task.id} 已自动分配给 ${worker.name}`);
+        }
+        if (claimableTasks.length && !assignCount) {
+          appendLog("存在待领取任务，但当前没有空闲且无关联任务的 worker");
+        }
+      }
+
+      if (actionCount > 0) {
+        await snapshot.onChanged();
+      } else {
+        appendLog("本轮没有可执行操作");
+      }
+    } catch (err) {
+      appendLog(`执行失败: ${String(err)}`);
+    } finally {
+      cycleRunningRef.current = false;
+    }
+  }, [appendLog, options]);
+
+  React.useEffect(() => {
     if (!running) return undefined;
     appendLog(`智能总控已启动，检查间隔 ${intervalSeconds}s`);
+    void runCycle();
     const timer = window.setInterval(() => {
-      appendLog(options.length ? `检查中: ${options.join(" / ")}。执行逻辑待配置。` : "检查中: 未启用任何自动项。");
+      void runCycle();
     }, Math.max(1, intervalSeconds) * 1000);
     return () => window.clearInterval(timer);
-  }, [appendLog, autoAssign, autoMerge, autoReview, intervalSeconds, options, running]);
+  }, [appendLog, intervalSeconds, runCycle, running]);
 
   function toggleRunning() {
     setRunning((current) => {
@@ -1349,14 +1447,9 @@ function TaskNextStepDialog({
     }
     setSaving(true);
     try {
-      const message = [
-        `TASK-${task.id} 自动审核指令。`,
-        "",
-        "把任务更新为审核中状态, 开启一个新的干净子worker进行详细的code review, 把审核意见回馈给主agent, 让主worker修改高确信度的问题,修改验证没问题之后,把任务状态改成 待合并,如果存在解决不了的问题,把状态改回计划待确认,并把你遇到的无法解决的问题用html方式描述,并上传R2, 把html链接更新到任务详情里",
-      ].join("\n");
       await api(`/workers/${currentWorkerId}/send`, {
         method: "POST",
-        body: JSON.stringify({ text: message }),
+        body: JSON.stringify({ text: buildAutoReviewInstruction(task.id) }),
       });
       await api(`/tasks/${task.id}`, {
         method: "PATCH",
@@ -2521,6 +2614,14 @@ function workerStatusLabel(status: WorkerStatus) {
     default:
       return "Idle";
   }
+}
+
+function buildAutoReviewInstruction(taskId: number) {
+  return [
+    `TASK-${taskId} 自动审核指令。`,
+    "",
+    "把任务更新为审核中状态, 开启一个新的干净子worker进行详细的code review, 把审核意见回馈给主agent, 让主worker修改高确信度的问题,修改验证没问题之后,把任务状态改成 待合并,如果存在解决不了的问题,把状态改回计划待确认,并把你遇到的无法解决的问题用html方式描述,并上传R2, 把html链接更新到任务详情里",
+  ].join("\n");
 }
 
 function workerNameForTask(task: Task, workers: Worker[]) {
