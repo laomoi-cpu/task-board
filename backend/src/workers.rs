@@ -606,6 +606,25 @@ impl WorkerManager {
         Ok(())
     }
 
+    pub async fn restart_worker_keep_session(&self, id: &str) -> Result<WorkerSnapshot> {
+        let worker = if let Some(worker) = self.workers.read().await.get(id).cloned() {
+            worker
+        } else {
+            let persisted = self
+                .store
+                .get(id)?
+                .ok_or_else(|| anyhow!("worker {id} not found"))?;
+            let worker = self.start_persisted_worker(persisted).await?;
+            self.workers
+                .write()
+                .await
+                .insert(worker.id.clone(), Arc::clone(&worker));
+            worker
+        };
+        self.resume_existing_worker(&worker).await?;
+        Ok(worker.snapshot())
+    }
+
     pub async fn restart_worker_new_session(&self, id: &str) -> Result<WorkerSnapshot> {
         let worker = self
             .workers

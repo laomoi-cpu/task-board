@@ -248,6 +248,7 @@ async fn main() -> Result<()> {
         .route("/api/workers/:id/name", post(set_worker_name))
         .route("/api/workers/:id/model", post(set_worker_model))
         .route("/api/workers/:id/effort", post(set_worker_effort))
+        .route("/api/workers/:id/restart", post(restart_worker))
         .route("/api/workers/:id/open-cmd", post(open_worker_cmd))
         .route(
             "/api/workers/:id/rebuild-worktree",
@@ -775,6 +776,14 @@ async fn interrupt_worker(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let worker = state.workers.interrupt(&id).await?;
+    Ok(Json(json!({ "ok": true, "data": worker })))
+}
+
+async fn restart_worker(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let worker = state.workers.restart_worker_keep_session(&id).await?;
     Ok(Json(json!({ "ok": true, "data": worker })))
 }
 

@@ -2247,6 +2247,22 @@ function WorkerDetailDialog({
     }
   }
 
+  async function restartWorker() {
+    setBusy(true);
+    try {
+      const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/restart`, { method: "POST" });
+      setCurrentWorker(nextWorker);
+      currentWorkerRef.current = nextWorker;
+      await refresh();
+      onChanged();
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function rebuildWorktree() {
     if (!window.confirm(`确认重建 worker ${currentWorker.name} 的 worktree?`)) return;
     if (!window.confirm(`第二次确认：这会停止当前 Codex，并重置该 worker 的 worktree。确认继续？`)) return;
@@ -2403,6 +2419,14 @@ function WorkerDetailDialog({
           </span>
           <button className="icon-button small-icon" onClick={() => setHistoryOpen((value) => !value)} title="历史">
             <History size={16} />
+          </button>
+          <button
+            className="icon-button small-icon"
+            onClick={() => void restartWorker()}
+            disabled={busy}
+            title="重启 Codex 并保持当前 session"
+          >
+            <RotateCcw size={16} />
           </button>
           <button
             className="icon-button small-icon"
