@@ -451,6 +451,37 @@ button:disabled {
   overflow: hidden;
 }
 
+.completed-task-pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-bottom: 1px solid #dbe3ed;
+  background: #f8fafc;
+}
+
+.completed-task-pagination strong {
+  margin-right: auto;
+  color: #253243;
+  font-size: 13px;
+}
+
+.completed-task-pagination span {
+  color: #647386;
+  font-size: 12px;
+}
+
+.completed-task-pagination button {
+  min-height: 28px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  padding: 0 9px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+}
+
 .completed-task-row {
   display: grid;
   grid-template-columns: 96px minmax(180px, 1.4fr) minmax(180px, 1.2fr) minmax(120px, 0.8fr) 170px 112px;
@@ -2078,6 +2109,17 @@ button:disabled {
 
   .completed-task-list {
     overflow: auto;
+  }
+
+  .completed-task-pagination {
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 720px;
+    padding: 7px 9px;
+  }
+
+  .completed-task-pagination strong {
+    flex-basis: 100%;
   }
 
   .completed-task-row {

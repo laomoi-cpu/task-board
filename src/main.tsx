@@ -55,6 +55,13 @@ type Task = {
   updatedAt: string;
 };
 
+type CompletedTasksPage = {
+  tasks: Task[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 type Worker = {
   id: string;
   name: string;
@@ -487,6 +494,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [activeView, setActiveView] = React.useState("tasks");
   const [taskBoardMode, setTaskBoardMode] = React.useState<"active" | "completed">("active");
+  const [completedTotal, setCompletedTotal] = React.useState(0);
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -523,13 +531,6 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
   const attentionTasks = tasks.filter(isTaskAttention);
   const claimableTasks = tasks.filter((task) => task.status === TASK_STATUS_CLAIMABLE);
   const draftTasks = tasks.filter((task) => task.status === TASK_STATUS_DRAFT);
-  const completedTasks = React.useMemo(
-    () =>
-      tasks
-        .filter((task) => task.status === TASK_STATUS_COMPLETED)
-        .sort((left, right) => taskCompletedSortTime(right).localeCompare(taskCompletedSortTime(left))),
-    [tasks],
-  );
 
   return (
     <main className="app-shell">
@@ -583,7 +584,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                 onClick={() => setTaskBoardMode("completed")}
               >
                 已完成任务
-                <span>{completedTasks.length}</span>
+                <span>{completedTotal}</span>
               </button>
               <small>{taskBoardMode === "active" ? "任务从这里分配给后台 worker" : "按完成时间倒序"}</small>
             </div>
@@ -610,7 +611,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                 <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
               </>
             ) : (
-              <CompletedTaskList tasks={completedTasks} workers={workers} />
+              <CompletedTaskList workers={workers} onTotalChange={setCompletedTotal} />
             )}
           </section>
         </section>
@@ -1194,11 +1195,37 @@ function TaskLane({
   );
 }
 
-function CompletedTaskList({ tasks, workers }: { tasks: Task[]; workers: Worker[] }) {
+function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTotalChange: (total: number) => void }) {
+  const pageSize = 20;
+  const [page, setPage] = React.useState(0);
+  const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [total, setTotal] = React.useState(0);
   const [historyTask, setHistoryTask] = React.useState<Task | null>(null);
   const [messages, setMessages] = React.useState<string[]>([]);
   const [loading, setLoading] = React.useState(false);
+  const [pageLoading, setPageLoading] = React.useState(false);
   const [error, setError] = React.useState("");
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const offset = page * pageSize;
+
+  const loadPage = React.useCallback(async () => {
+    setPageLoading(true);
+    try {
+      const result = await api<CompletedTasksPage>(`/tasks/completed?limit=${pageSize}&offset=${offset}`);
+      setTasks(result.tasks);
+      setTotal(result.total);
+      onTotalChange(result.total);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPageLoading(false);
+    }
+  }, [offset, onTotalChange]);
+
+  React.useEffect(() => {
+    void loadPage();
+  }, [loadPage]);
 
   async function openHistory(task: Task) {
     if (!task.sessionId) return;
@@ -1218,6 +1245,25 @@ function CompletedTaskList({ tasks, workers }: { tasks: Task[]; workers: Worker[
   return (
     <>
       <div className="completed-task-list">
+        <div className="completed-task-pagination">
+          <strong>已完成任务</strong>
+          <span>
+            {total ? `${offset + 1}-${Math.min(offset + tasks.length, total)} / ${total}` : "0 / 0"}
+          </span>
+          <button type="button" disabled={pageLoading || page <= 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>
+            上一页
+          </button>
+          <button
+            type="button"
+            disabled={pageLoading || page >= pageCount - 1}
+            onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}
+          >
+            下一页
+          </button>
+          <button type="button" disabled={pageLoading} onClick={() => void loadPage()}>
+            刷新
+          </button>
+        </div>
         <div className="completed-task-row header">
           <span>任务ID</span>
           <span>名称</span>
@@ -1239,7 +1285,7 @@ function CompletedTaskList({ tasks, workers }: { tasks: Task[]; workers: Worker[
             </button>
           </div>
         ))}
-        {!tasks.length ? <div className="empty-row">暂无已完成任务</div> : null}
+        {!tasks.length ? <div className="empty-row">{pageLoading ? "正在读取已完成任务" : "暂无已完成任务"}</div> : null}
       </div>
       {historyTask ? (
         <Modal title={`TASK-${historyTask.id} 会话历史`} subtitle={historyTask.sessionId || "无 session"} onClose={() => setHistoryTask(null)} wide>
@@ -3120,10 +3166,6 @@ function taskTitlePreview(value: string) {
   const text = value.trim();
   if (text.length <= 20) return text;
   return `${text.slice(0, 19)}…`;
-}
-
-function taskCompletedSortTime(task: Task) {
-  return task.endTime || task.updatedAt || task.createdAt;
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

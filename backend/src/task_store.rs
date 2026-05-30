@@ -194,12 +194,37 @@ impl TaskStore {
             SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
                    start_time, end_time, created_at, updated_at
             FROM tasks
+            WHERE status != '已完成'
             ORDER BY updated_at DESC, id DESC
             "#,
         )?;
         let rows = stmt.query_map([], task_from_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    pub fn list_completed(&self, limit: usize, offset: usize) -> Result<(Vec<Task>, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let total = conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE status = '已完成'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
+                   start_time, end_time, created_at, updated_at
+            FROM tasks
+            WHERE status = '已完成'
+            ORDER BY COALESCE(end_time, updated_at) DESC, id DESC
+            LIMIT ?1 OFFSET ?2
+            "#,
+        )?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], task_from_row)?;
+        let tasks = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(anyhow::Error::from)?;
+        Ok((tasks, total))
     }
 
     pub fn create(&self, input: TaskCreate) -> Result<Task> {

@@ -78,6 +78,13 @@ struct SessionEventsQuery {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompletedTasksQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
 #[derive(Clone, Default)]
 struct AssignmentJobs {
     jobs: Arc<RwLock<HashMap<String, AssignmentJobSnapshot>>>,
@@ -222,6 +229,7 @@ async fn main() -> Result<()> {
         .route("/api/pairing", get(pairing))
         .route("/api/task-api", get(task_api))
         .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/tasks/completed", get(list_completed_tasks))
         .route(
             "/api/tasks/:id",
             get(get_task).patch(update_task).delete(delete_task),
@@ -365,6 +373,7 @@ async fn task_api() -> Json<serde_json::Value> {
             ],
             "endpoints": {
                 "list": { "method": "GET", "url": format!("{base_url}/api/tasks") },
+                "listCompleted": { "method": "GET", "url": format!("{base_url}/api/tasks/completed?limit=20&offset=0") },
                 "create": { "method": "POST", "url": format!("{base_url}/api/tasks") },
                 "get": { "method": "GET", "url": format!("{base_url}/api/tasks/:id") },
                 "update": { "method": "PATCH", "url": format!("{base_url}/api/tasks/:id") },
@@ -396,6 +405,24 @@ async fn list_tasks(State(state): State<AppState>) -> Result<Json<serde_json::Va
     Ok(Json(json!({
         "ok": true,
         "data": state.tasks.list()?,
+    })))
+}
+
+async fn list_completed_tasks(
+    State(state): State<AppState>,
+    Query(query): Query<CompletedTasksQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0);
+    let (tasks, total) = state.tasks.list_completed(limit, offset)?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": {
+            "tasks": tasks,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        },
     })))
 }
 
