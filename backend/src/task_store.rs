@@ -194,7 +194,6 @@ impl TaskStore {
             SELECT id, brief, status, detail, assignee, worker_id, session_id, work_dir, git_branch,
                    start_time, end_time, created_at, updated_at
             FROM tasks
-            WHERE status != '已完成'
             ORDER BY updated_at DESC, id DESC
             "#,
         )?;

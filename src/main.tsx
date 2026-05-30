@@ -588,28 +588,30 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
               <small>{taskBoardMode === "active" ? "任务从这里分配给后台 worker" : "按完成时间倒序"}</small>
             </div>
             {taskBoardMode === "active" ? (
-              <div className="task-lanes">
-                <TaskLane
-                  title="进行中"
-                  tasks={activeTasks}
-                  workers={workers}
-                  onEdit={setNextStepTask}
-                  onOpenWorker={(worker) => setActiveView(worker.id)}
-                />
-                <TaskLane
-                  title="需要确认"
-                  tasks={attentionTasks}
-                  workers={workers}
-                  onEdit={setNextStepTask}
-                  onOpenWorker={(worker) => setActiveView(worker.id)}
-                />
-                <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
-                <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
-              </div>
+              <>
+                <div className="task-lanes">
+                  <TaskLane
+                    title="进行中"
+                    tasks={activeTasks}
+                    workers={workers}
+                    onEdit={setNextStepTask}
+                    onOpenWorker={(worker) => setActiveView(worker.id)}
+                  />
+                  <TaskLane
+                    title="需要确认"
+                    tasks={attentionTasks}
+                    workers={workers}
+                    onEdit={setNextStepTask}
+                    onOpenWorker={(worker) => setActiveView(worker.id)}
+                  />
+                  <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+                  <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+                </div>
+                <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
+              </>
             ) : (
               <CompletedTaskList tasks={completedTasks} workers={workers} />
             )}
-            <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
           </section>
         </section>
         {workers.map((worker) => (
