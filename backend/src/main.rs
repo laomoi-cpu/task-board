@@ -267,7 +267,11 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("task-board-backend listening on http://{addr}");
     eprintln!("task-board-backend remote API token: {}", api_token);
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -349,12 +353,12 @@ async fn task_api() -> Json<serde_json::Value> {
         "ok": true,
         "data": {
             "baseUrl": base_url,
-            "statuses": ["草稿", "头脑风暴中", "待领取", "进行中", "review中", "计划待确认", "待合并", "已合并", "已完成"],
+            "statuses": ["草稿", "待领取", "进行中", "待审核", "审核中", "计划待确认", "待合并", "已合并", "已完成"],
             "rules": [
                 "Worker 可以创建、更新、删除任务。",
                 "Worker 不要把任务设为 已完成；该状态需要 userConfirmedCompleted=true，只给用户确认后使用。",
-                "开发完成并自测后，把任务更新为 待合并。需要用户确认计划时，把任务更新为 计划待确认。",
-                "对已有任务相关代码做 review 时，不要新建任务；把原任务更新为 review中，并在该任务记录 review 结果。"
+                "开发完成并自测后，把任务更新为 待审核。需要用户确认计划时，把任务更新为 计划待确认。",
+                "对已有任务相关代码做 review 时，不要新建任务；把原任务更新为 审核中，并在该任务记录 review 结果。"
             ],
             "endpoints": {
                 "list": { "method": "GET", "url": format!("{base_url}/api/tasks") },
@@ -374,7 +378,7 @@ async fn task_api() -> Json<serde_json::Value> {
                     "workDir": "optional"
                 },
                 "updateStatus": {
-                    "status": "待合并"
+                    "status": "待审核"
                 },
                 "completeByUserOnly": {
                     "status": "已完成",

@@ -36,7 +36,7 @@ type ApiEnvelope<T> = {
   error?: string;
 };
 
-type TaskStatus = "草稿" | "头脑风暴中" | "待领取" | "进行中" | "review中" | "计划待确认" | "待合并" | "已合并" | "已完成";
+type TaskStatus = "草稿" | "待领取" | "进行中" | "待审核" | "审核中" | "计划待确认" | "待合并" | "已合并" | "已完成";
 type WorkerStatus = "working" | "attention" | "idle" | "offline";
 
 type Task = {
@@ -159,9 +159,10 @@ const CODEX_MODEL_OPTIONS = ["gpt-5.5", "gpt-5.1", "gpt-5", "gpt-5.5-codex"];
 const DEFAULT_CODEX_EFFORT = "high";
 const CODEX_EFFORT_OPTIONS = ["medium", "high", "xhigh"];
 const TASK_STATUS_IN_PROGRESS: TaskStatus = "\u8fdb\u884c\u4e2d";
-const TASK_STATUS_REVIEW_IN_PROGRESS: TaskStatus = "review\u4e2d";
+const TASK_STATUS_REVIEW_PENDING: TaskStatus = "\u5f85\u5ba1\u6838";
+const TASK_STATUS_REVIEW_IN_PROGRESS: TaskStatus = "\u5ba1\u6838\u4e2d";
 const TASK_STATUS_PLAN_REVIEW: TaskStatus = "\u8ba1\u5212\u5f85\u786e\u8ba4";
-const TASK_STATUS_REVIEW: TaskStatus = "\u5f85\u5408\u5e76";
+const TASK_STATUS_MERGE_PENDING: TaskStatus = "\u5f85\u5408\u5e76";
 const TASK_STATUS_MERGED: TaskStatus = "\u5df2\u5408\u5e76";
 const TASK_STATUS_COMPLETED: TaskStatus = "\u5df2\u5b8c\u6210";
 
@@ -582,7 +583,8 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
       task.status === TASK_STATUS_IN_PROGRESS ||
       task.status === TASK_STATUS_REVIEW_IN_PROGRESS ||
       task.status === TASK_STATUS_PLAN_REVIEW ||
-      task.status === TASK_STATUS_REVIEW
+      task.status === TASK_STATUS_REVIEW_PENDING ||
+      task.status === TASK_STATUS_MERGE_PENDING
     ) {
       setNextStepTask(task);
       return;
@@ -2176,8 +2178,13 @@ function formatDuration(ms: number) {
 }
 
 function statusClass(status: TaskStatus) {
-  if (status === "进行中" || status === "review中") return "working";
-  if (status === "计划待确认" || status === "待合并" || status === "已合并") return "attention";
+  if (status === TASK_STATUS_IN_PROGRESS || status === TASK_STATUS_REVIEW_IN_PROGRESS) return "working";
+  if (
+    status === TASK_STATUS_REVIEW_PENDING ||
+    status === TASK_STATUS_PLAN_REVIEW ||
+    status === TASK_STATUS_MERGE_PENDING ||
+    status === TASK_STATUS_MERGED
+  ) return "attention";
   return "idle";
 }
 
@@ -2226,7 +2233,12 @@ function taskBelongsToWorker(task: Task, worker: Worker) {
 }
 
 function isTaskAttention(task: Task) {
-  return task.status === TASK_STATUS_PLAN_REVIEW || task.status === TASK_STATUS_REVIEW || task.status === TASK_STATUS_MERGED;
+  return (
+    task.status === TASK_STATUS_REVIEW_PENDING ||
+    task.status === TASK_STATUS_PLAN_REVIEW ||
+    task.status === TASK_STATUS_MERGE_PENDING ||
+    task.status === TASK_STATUS_MERGED
+  );
 }
 
 function isWorkerAssignableForNewTask(worker: Worker, tasks: Task[], currentTaskId?: number) {

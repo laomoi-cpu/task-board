@@ -4,22 +4,22 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{fmt, path::PathBuf, sync::Mutex};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TaskStatus {
     #[serde(rename = "草稿")]
     Draft,
-    #[serde(rename = "头脑风暴中")]
-    Brainstorming,
     #[serde(rename = "待领取")]
     Todo,
     #[serde(rename = "进行中")]
     InProgress,
-    #[serde(rename = "review中")]
+    #[serde(rename = "待审核")]
+    ReviewPending,
+    #[serde(rename = "审核中")]
     ReviewInProgress,
     #[serde(rename = "计划待确认")]
     PlanReview,
     #[serde(rename = "待合并")]
-    Review,
+    MergePending,
     #[serde(rename = "已合并")]
     Merged,
     #[serde(rename = "已完成")]
@@ -30,12 +30,12 @@ impl TaskStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             TaskStatus::Draft => "草稿",
-            TaskStatus::Brainstorming => "头脑风暴中",
             TaskStatus::Todo => "待领取",
             TaskStatus::InProgress => "进行中",
-            TaskStatus::ReviewInProgress => "review中",
+            TaskStatus::ReviewPending => "待审核",
+            TaskStatus::ReviewInProgress => "审核中",
             TaskStatus::PlanReview => "计划待确认",
-            TaskStatus::Review => "待合并",
+            TaskStatus::MergePending => "待合并",
             TaskStatus::Merged => "已合并",
             TaskStatus::Completed => "已完成",
         }
@@ -44,12 +44,14 @@ impl TaskStatus {
     fn parse(value: &str) -> Result<Self> {
         match value {
             "草稿" => Ok(TaskStatus::Draft),
-            "头脑风暴中" => Ok(TaskStatus::Brainstorming),
+            "头脑风暴中" => Ok(TaskStatus::Draft),
             "待领取" => Ok(TaskStatus::Todo),
             "进行中" => Ok(TaskStatus::InProgress),
+            "待审核" => Ok(TaskStatus::ReviewPending),
+            "审核中" => Ok(TaskStatus::ReviewInProgress),
             "review中" => Ok(TaskStatus::ReviewInProgress),
             "计划待确认" => Ok(TaskStatus::PlanReview),
-            "待合并" => Ok(TaskStatus::Review),
+            "待合并" => Ok(TaskStatus::MergePending),
             "已合并" => Ok(TaskStatus::Merged),
             "已完成" => Ok(TaskStatus::Completed),
             other => Err(anyhow!("invalid task status: {other}")),
@@ -60,6 +62,16 @@ impl TaskStatus {
 impl fmt::Display for TaskStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TaskStatus {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        TaskStatus::parse(&value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -424,7 +436,7 @@ fn apply_status_transition(task: &mut Task, next: TaskStatus) {
 }
 
 fn normalize_assignee(status: TaskStatus, assignee: Option<String>) -> Option<String> {
-    if status == TaskStatus::Draft || status == TaskStatus::Brainstorming {
+    if status == TaskStatus::Draft {
         None
     } else {
         assignee.filter(|value| !value.trim().is_empty())
@@ -457,6 +469,39 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_current_status_values() {
+        assert_eq!(
+            TaskStatus::parse("待审核").unwrap(),
+            TaskStatus::ReviewPending
+        );
+        assert_eq!(
+            TaskStatus::parse("审核中").unwrap(),
+            TaskStatus::ReviewInProgress
+        );
+        assert_eq!(
+            TaskStatus::parse("待合并").unwrap(),
+            TaskStatus::MergePending
+        );
+    }
+
+    #[test]
+    fn accepts_legacy_status_values() {
+        assert_eq!(
+            TaskStatus::parse("review中").unwrap(),
+            TaskStatus::ReviewInProgress
+        );
+        assert_eq!(TaskStatus::parse("头脑风暴中").unwrap(), TaskStatus::Draft);
+
+        let status: TaskStatus = serde_json::from_str("\"review中\"").unwrap();
+        assert_eq!(status, TaskStatus::ReviewInProgress);
+    }
 }
 
 fn worker_event_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskWorkerEvent> {

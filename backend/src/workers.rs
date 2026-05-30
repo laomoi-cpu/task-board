@@ -919,12 +919,12 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
    - 查询接口说明: GET {api_base}/api/task-api
    - 查看任务: GET {api_base}/api/tasks/{task_id}
    - 更新任务: PATCH {api_base}/api/tasks/{task_id}
-   - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"待合并"}}'
+   - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"待审核"}}'
    - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"计划待确认","detail":"这里写计划"}}'
 3. 如果需要计划，请先把任务状态更新为 计划待确认，并在回复里说明等待用户确认。
-4. 如果这次是在 review 已有任务相关代码，不要创建新任务；把当前任务状态更新为 review中，并把 review 结果写回当前任务。
+4. 如果这次是在 review 已有任务相关代码，不要创建新任务；把当前任务状态更新为 审核中，并把 review 结果写回当前任务。
 5. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
-6. 完成开发和自测后，把任务状态更新为 待合并，并在回复里说明验证结果。
+6. 完成开发和自测后，把任务状态更新为 待审核，并在回复里说明验证结果。
 7. 所有改动保持在当前工作目录内。
 "#,
         detail = detail.unwrap_or("-")
