@@ -509,7 +509,7 @@ async fn merge_task(
     let worker = state.workers.ensure_snapshot(&worker_id).await?;
     let api_base = task_api_base_url();
     let instruction = format!(
-        r#"请合并 TASK-{task_id} 到本地 master。
+        r#"TASK-{task_id} 合并指令。
 
 任务信息:
 - TASK-{task_id}: {brief}
@@ -517,14 +517,16 @@ async fn merge_task(
 - 当前任务工作目录: {task_work_dir}
 - worker 工作目录: {worker_work_dir}
 - session: {session_id}
+- Task Board API: {api_base}/api/tasks/{task_id}
+
+把本次任务相关修改通过cherry pick方式合并回master, 如果遇到解决不了的冲突,把状态改回计划待确认, 并把你遇到的无法解决的问题用html方式描述,并上传R2, 把html链接更新到任务详情里
 
 执行要求:
-1. 在 worker 工作目录确认所有任务相关实现和测试已经提交；如果有未提交改动，先整理并提交。
-2. 切换到 C:\projects\mgame 的本地 master，不要使用远程 master 作为基准。
-3. 将该 worker worktree 当前任务分支/提交合并到本地 master；如果有冲突，处理冲突并完成合并提交。
+1. 先确认本次任务相关修改已经形成可 cherry-pick 的提交；如果还有未提交改动，先整理并提交。
+2. 合并目标是本地 master，不要使用远程 master 作为基准。
+3. 通过 cherry-pick 把本次任务相关提交合并回 master。
 4. 合并成功后，调用 Task Board HTTP API 把 TASK-{task_id} 状态更新为 已合并，并把合并 revision 和简短合并结果写入 detail。
-   PATCH {api_base}/api/tasks/{task_id}
-5. 如果合并失败或需要用户介入，不要把任务状态改为 已合并；把任务状态改为 计划待确认，并在 detail 写清楚原因。
+5. 如果遇到解决不了的冲突或其他需要用户确认的问题，把任务状态改回 计划待确认，并把无法解决的问题写成 HTML、上传 R2，然后把 HTML 链接更新到任务详情里。
 
 注意: 这个指令来自任务看板的“合并到 master”按钮，请直接执行，不要新建任务。"#,
         task_id = id,

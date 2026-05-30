@@ -1075,34 +1075,34 @@ function TaskDialog({
     }
   }
 
-  async function submit() {
-    if (!brief.trim() || !workerId) return;
+  async function assignToWorker(targetWorkerId: string, options: { createWorktree: boolean; clearContext: boolean }) {
+    if (!brief.trim() || !targetWorkerId) return;
     setSaving(true);
     try {
-      if (createWorktree) {
+      if (options.createWorktree) {
         const job = await api<AssignmentJob>("/assignment-jobs", {
           method: "POST",
           body: JSON.stringify({
-            workerId,
+            workerId: targetWorkerId,
             taskId: task?.id ?? null,
             brief,
             detail: detail || null,
-            createWorktree,
-            clearContext,
+            createWorktree: options.createWorktree,
+            clearContext: options.clearContext,
           }),
         });
         setAssignmentJob(job);
         setError("");
         return;
       }
-      await api(`/workers/${workerId}/assign-task`, {
+      await api(`/workers/${targetWorkerId}/assign-task`, {
         method: "POST",
         body: JSON.stringify({
           taskId: task?.id ?? null,
           brief,
           detail: detail || null,
-          createWorktree,
-          clearContext,
+          createWorktree: options.createWorktree,
+          clearContext: options.clearContext,
         }),
       });
       onDone();
@@ -1112,6 +1112,22 @@ function TaskDialog({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function submit() {
+    await assignToWorker(workerId, { createWorktree, clearContext });
+  }
+
+  async function autoAssign() {
+    const targetWorkerId = assignableWorkers.find((worker) => worker.id === workerId)?.id || assignableWorkers[0]?.id || "";
+    if (!targetWorkerId) {
+      setError("当前没有可自动分配的 worker");
+      return;
+    }
+    setWorkerId(targetWorkerId);
+    setCreateWorktree(false);
+    setClearContext(true);
+    await assignToWorker(targetWorkerId, { createWorktree: false, clearContext: true });
   }
 
   return (
@@ -1161,10 +1177,13 @@ function TaskDialog({
         <button disabled={saving || !brief.trim()} onClick={() => void saveDraft()}>
           存草稿
         </button>
+        <button disabled={saving || !brief.trim()} onClick={() => void markClaimable()} title="转为待领取">
+          进入待领取
+        </button>
         <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
           {saving ? "处理中" : "人工分配"}
         </button>
-        <button className="automation-button" disabled={saving || !brief.trim()} onClick={() => void markClaimable()} title="转为待领取">
+        <button className="automation-button" disabled={saving || !brief.trim() || !assignableWorkers.length} onClick={() => void autoAssign()} title="自动选择 worker，清空上下文后分配">
           自动分配
         </button>
       </DialogActions>
@@ -1323,6 +1342,37 @@ function TaskNextStepDialog({
     }
   }
 
+  async function autoReviewTask() {
+    if (!currentWorkerId) {
+      setError("任务没有关联 worker，无法自动审核");
+      return;
+    }
+    setSaving(true);
+    try {
+      const message = [
+        `TASK-${task.id} 自动审核指令。`,
+        "",
+        "把任务更新为审核中状态, 开启一个新的干净子worker进行详细的code review, 把审核意见回馈给主agent, 让主worker修改高确信度的问题,修改验证没问题之后,把任务状态改成 待合并,如果存在解决不了的问题,把状态改回计划待确认,并把你遇到的无法解决的问题用html方式描述,并上传R2, 把html链接更新到任务详情里",
+      ].join("\n");
+      await api(`/workers/${currentWorkerId}/send`, {
+        method: "POST",
+        body: JSON.stringify({ text: message }),
+      });
+      await api(`/tasks/${task.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          status: TASK_STATUS_REVIEW_IN_PROGRESS,
+        }),
+      });
+      onDone();
+      onClose();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function confirmPlan() {
     if (!currentWorkerId) {
       setError("任务没有关联 worker，无法继续发送确认意见");
@@ -1450,7 +1500,7 @@ function TaskNextStepDialog({
             <button className="primary-button" disabled={saving} onClick={() => void markReviewed()}>
               人工已审核
             </button>
-            <button className="automation-button" disabled title="预留功能">
+            <button className="automation-button" disabled={saving || !currentWorkerId} onClick={() => void autoReviewTask()}>
               自动审核
             </button>
           </>
