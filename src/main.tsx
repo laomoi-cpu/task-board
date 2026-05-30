@@ -377,6 +377,29 @@ function buildComposerMessage(text: string, attachments: ComposerAttachment[]) {
   return `${prefix}\n\nAttachments:\n${lines.join("\n")}`;
 }
 
+function buildTaskDetail(text: string, attachments: ComposerAttachment[]) {
+  const detail = text.trim();
+  if (!attachments.length) return detail;
+  const lines = attachments.map((attachment) => `- ${attachment.path}`);
+  return `${detail ? `${detail}\n\n` : ""}附件:\n${lines.join("\n")}`;
+}
+
+async function openExternalUrl(href?: string) {
+  if (!href) return;
+  let url: URL;
+  try {
+    url = new URL(href, window.location.href);
+  } catch {
+    return;
+  }
+  if (!["http:", "https:"].includes(url.protocol)) return;
+  try {
+    await invoke("open_external_url", { url: url.href });
+  } catch {
+    window.open(url.href, "_blank", "noopener,noreferrer");
+  }
+}
+
 function fileSystemPathForDroppedFile(file: File) {
   const candidate = file as unknown as { path?: string };
   return typeof candidate.path === "string" ? candidate.path : "";
@@ -1068,6 +1091,8 @@ function TaskDialog({
   const [workerId, setWorkerId] = React.useState(task ? workerIdForTask(task, workers) : "");
   const [createWorktree, setCreateWorktree] = React.useState(false);
   const [clearContext, setClearContext] = React.useState(false);
+  const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
+  const [attachmentBusy, setAttachmentBusy] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
   const [assignmentJob, setAssignmentJob] = React.useState<AssignmentJob | null>(null);
@@ -1110,12 +1135,13 @@ function TaskDialog({
     if (!brief.trim()) return;
     setSaving(true);
     try {
+      const nextDetail = buildTaskDetail(detail, attachments);
       if (task) {
         await api(`/tasks/${task.id}`, {
           method: "PATCH",
           body: JSON.stringify({
             brief,
-            detail: detail || null,
+            detail: nextDetail || null,
             status: TASK_STATUS_DRAFT,
             assignee: null,
             workerId: null,
@@ -1129,7 +1155,7 @@ function TaskDialog({
           method: "POST",
           body: JSON.stringify({
             brief,
-            detail: detail || null,
+            detail: nextDetail || null,
             status: TASK_STATUS_DRAFT,
           }),
         });
@@ -1147,12 +1173,13 @@ function TaskDialog({
     if (!brief.trim()) return;
     setSaving(true);
     try {
+      const nextDetail = buildTaskDetail(detail, attachments);
       if (task) {
         await api(`/tasks/${task.id}`, {
           method: "PATCH",
           body: JSON.stringify({
             brief,
-            detail: detail || null,
+            detail: nextDetail || null,
             status: TASK_STATUS_CLAIMABLE,
             assignee: null,
             workerId: null,
@@ -1166,7 +1193,7 @@ function TaskDialog({
           method: "POST",
           body: JSON.stringify({
             brief,
-            detail: detail || null,
+            detail: nextDetail || null,
             status: TASK_STATUS_CLAIMABLE,
           }),
         });
@@ -1184,6 +1211,7 @@ function TaskDialog({
     if (!brief.trim() || !targetWorkerId) return;
     setSaving(true);
     try {
+      const nextDetail = buildTaskDetail(detail, attachments);
       if (options.createWorktree) {
         const job = await api<AssignmentJob>("/assignment-jobs", {
           method: "POST",
@@ -1191,7 +1219,7 @@ function TaskDialog({
             workerId: targetWorkerId,
             taskId: task?.id ?? null,
             brief,
-            detail: detail || null,
+            detail: nextDetail || null,
             createWorktree: options.createWorktree,
             clearContext: options.clearContext,
           }),
@@ -1205,7 +1233,7 @@ function TaskDialog({
         body: JSON.stringify({
           taskId: task?.id ?? null,
           brief,
-          detail: detail || null,
+          detail: nextDetail || null,
           createWorktree: options.createWorktree,
           clearContext: options.clearContext,
         }),
@@ -1235,6 +1263,38 @@ function TaskDialog({
     await assignToWorker(targetWorkerId, { createWorktree: false, clearContext: true });
   }
 
+  async function addDescriptionImages(files: File[]) {
+    if (!files.length) return;
+    setAttachmentBusy(true);
+    try {
+      const nextAttachments: ComposerAttachment[] = [];
+      for (const file of files) {
+        const attachmentFile = file.type.startsWith("image/") ? await imageFileToPngFile(file) : file;
+        nextAttachments.push(await saveComposerAttachment(attachmentFile, "paste"));
+      }
+      setAttachments((current) => [...current, ...nextAttachments]);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setAttachmentBusy(false);
+    }
+  }
+
+  function removeDescriptionAttachment(id: string) {
+    setAttachments((current) => current.filter((item) => item.id !== id));
+  }
+
+  function handleDescriptionPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const imageFiles = Array.from(event.clipboardData.items)
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    if (!imageFiles.length) return;
+    event.preventDefault();
+    void addDescriptionImages(imageFiles);
+  }
+
   return (
     <>
     <Modal
@@ -1250,8 +1310,22 @@ function TaskDialog({
         </label>
         <label>
           <span>详细描述</span>
-          <textarea value={detail} onChange={(event) => setDetail(event.target.value)} rows={6} disabled={saving} />
+          <textarea value={detail} onChange={(event) => setDetail(event.target.value)} onPaste={handleDescriptionPaste} rows={6} disabled={saving || attachmentBusy} />
         </label>
+        {attachments.length ? (
+          <div className="composer-attachments task-description-attachments">
+            {attachments.map((attachment) => (
+              <span className="attachment-chip" key={attachment.id} title={attachment.path}>
+                <Paperclip size={13} />
+                <span>{attachment.name}</span>
+                <button type="button" onClick={() => removeDescriptionAttachment(attachment.id)} title="移除附件">
+                  <X size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {attachmentBusy ? <div className="attachment-hint">正在保存粘贴图片...</div> : null}
         <label>
           <span>Worker</span>
           <select value={workerId} onChange={(event) => setWorkerId(event.target.value)} disabled={saving}>
@@ -1278,17 +1352,17 @@ function TaskDialog({
         ) : null}
       </div>
       <DialogActions>
-        <button onClick={onClose} disabled={saving}>取消</button>
-        <button disabled={saving || !brief.trim()} onClick={() => void saveDraft()}>
+        <button onClick={onClose} disabled={saving || attachmentBusy}>取消</button>
+        <button disabled={saving || attachmentBusy || !brief.trim()} onClick={() => void saveDraft()}>
           存草稿
         </button>
-        <button disabled={saving || !brief.trim()} onClick={() => void markClaimable()} title="转为待领取">
+        <button disabled={saving || attachmentBusy || !brief.trim()} onClick={() => void markClaimable()} title="转为待领取">
           进入待领取
         </button>
-        <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
+        <button className="primary-button" disabled={saving || attachmentBusy || !brief.trim() || !workerId} onClick={() => void submit()}>
           {saving ? "处理中" : "人工分配"}
         </button>
-        <button className="automation-button" disabled={saving || !brief.trim() || !assignableWorkers.length} onClick={() => void autoAssign()} title="自动选择 worker，清空上下文后分配">
+        <button className="automation-button" disabled={saving || attachmentBusy || !brief.trim() || !assignableWorkers.length} onClick={() => void autoAssign()} title="自动选择 worker，清空上下文后分配">
           自动分配
         </button>
       </DialogActions>
@@ -2539,7 +2613,15 @@ const EVENT_MARKDOWN_COMPONENTS: Components = {
   },
   a({ href, children }) {
     return (
-      <a className="event-md-link" href={href} title={href} onClick={(event) => event.preventDefault()}>
+      <a
+        className="event-md-link"
+        href={href}
+        title={href}
+        onClick={(event) => {
+          event.preventDefault();
+          void openExternalUrl(href);
+        }}
+      >
         {children}
       </a>
     );

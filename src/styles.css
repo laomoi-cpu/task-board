@@ -1606,6 +1606,10 @@ button:disabled {
   min-width: 0;
 }
 
+.task-description-attachments {
+  margin-top: -4px;
+}
+
 .attachment-chip {
   display: inline-flex;
   align-items: center;

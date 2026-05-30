@@ -2108,6 +2108,45 @@ fn open_codex_resume_cmd(work_dir: String, session_id: String) -> Result<(), Str
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("only http and https URLs can be opened".to_string());
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("Start-Process {}", powershell_single_quote(trimmed)),
+            ])
+            .spawn()
+            .map_err(|err| format!("failed to open external URL: {err}"))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| format!("failed to open external URL: {err}"))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|err| format!("failed to open external URL: {err}"))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 fn save_temp_attachment(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
     if bytes.is_empty() {
@@ -2176,6 +2215,7 @@ pub fn run() {
             send_codex_appserver_lab_message,
             stop_codex_appserver_lab,
             open_codex_resume_cmd,
+            open_external_url,
             save_temp_attachment,
             launch_worktree_ecodex,
             start_worktree_launch,
