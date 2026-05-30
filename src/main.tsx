@@ -1002,7 +1002,10 @@ function TaskDialog({
           存草稿
         </button>
         <button className="primary-button" disabled={saving || !brief.trim() || !workerId} onClick={() => void submit()}>
-          {saving ? "处理中" : "分配"}
+          {saving ? "处理中" : "人工分配"}
+        </button>
+        <button className="automation-button" disabled title="预留功能">
+          自动分配
         </button>
       </DialogActions>
     </Modal>
@@ -1286,7 +1289,7 @@ function TaskNextStepDialog({
             <button className="primary-button" disabled={saving} onClick={() => void markReviewed()}>
               人工已审核
             </button>
-            <button disabled title="预留功能">
+            <button className="automation-button" disabled title="预留功能">
               自动审核
             </button>
           </>
@@ -1298,7 +1301,7 @@ function TaskNextStepDialog({
             <button className="primary-button" disabled={saving || !currentWorkerId} onClick={() => void confirmPlan()}>
               人工已确认
             </button>
-            <button disabled title="预留功能">
+            <button className="automation-button" disabled title="预留功能">
               自动确认
             </button>
           </>
@@ -1311,6 +1314,9 @@ function TaskNextStepDialog({
             <button disabled={saving || !currentWorkerId} onClick={() => void mergeTask()}>
               <GitMerge size={15} />
               合并到 master
+            </button>
+            <button className="automation-button" disabled title="预留功能">
+              自动合并
             </button>
             <button className="primary-button" disabled={saving || !workerId || !description.trim()} onClick={() => void transferTask()}>
               转交给 worker

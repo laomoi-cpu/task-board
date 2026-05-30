@@ -923,6 +923,18 @@ button:disabled {
   color: #ffffff !important;
 }
 
+.automation-button {
+  border-color: #c08a1f !important;
+  background: #fff7e6 !important;
+  color: #8a5a00 !important;
+  font-weight: 750;
+}
+
+.automation-button:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+}
+
 .danger-button {
   border-color: #e4b2b5 !important;
   background: #fff1f2 !important;
