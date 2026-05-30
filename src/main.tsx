@@ -496,7 +496,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                 onEdit={setNextStepTask}
                 onOpenWorker={(worker) => setActiveView(worker.id)}
               />
-              <TaskLane title="待处理" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+              <TaskLane title="草稿" tasks={waitingTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
             </div>
           </section>
         </section>
