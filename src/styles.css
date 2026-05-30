@@ -282,6 +282,22 @@ button:disabled {
   font-size: 12px;
 }
 
+.smart-danger-option {
+  color: #b4232b;
+  font-weight: 700;
+}
+
+.smart-danger-option em {
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid #f0b8bd;
+  border-radius: 999px;
+  background: #fff1f2;
+  color: #b4232b;
+  font-size: 12px;
+  font-style: normal;
+}
+
 .smart-interval {
   justify-content: flex-start;
 }

@@ -787,6 +787,7 @@ function SmartControlPanel({
 }) {
   const [autoAssign, setAutoAssign] = React.useState(true);
   const [autoReview, setAutoReview] = React.useState(false);
+  const [autoConfirm, setAutoConfirm] = React.useState(false);
   const [autoMerge, setAutoMerge] = React.useState(false);
   const [intervalSeconds, setIntervalSeconds] = React.useState(15);
   const [running, setRunning] = React.useState(false);
@@ -799,9 +800,10 @@ function SmartControlPanel({
       [
         autoAssign ? "自动分配任务" : "",
         autoReview ? "自动审核" : "",
+        autoConfirm ? "自动确认(慎用)" : "",
         autoMerge ? "自动合并" : "",
       ].filter(Boolean),
-    [autoAssign, autoMerge, autoReview],
+    [autoAssign, autoConfirm, autoMerge, autoReview],
   );
 
   const appendLog = React.useCallback((message: string) => {
@@ -931,6 +933,11 @@ function SmartControlPanel({
         <label className="inline-check">
           <input type="checkbox" checked={autoReview} onChange={(event) => setAutoReview(event.target.checked)} />
           <span>自动审核</span>
+        </label>
+        <label className="inline-check smart-danger-option">
+          <input type="checkbox" checked={autoConfirm} onChange={(event) => setAutoConfirm(event.target.checked)} />
+          <span>自动确认</span>
+          <em>慎用</em>
         </label>
         <label className="inline-check">
           <input type="checkbox" checked={autoMerge} onChange={(event) => setAutoMerge(event.target.checked)} />
