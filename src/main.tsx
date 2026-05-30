@@ -486,6 +486,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
   const [workerDialogOpen, setWorkerDialogOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [activeView, setActiveView] = React.useState("tasks");
+  const [taskBoardMode, setTaskBoardMode] = React.useState<"active" | "completed">("active");
 
   const load = React.useCallback(async (initial = false) => {
     if (initial) setLoading(true);
@@ -522,6 +523,13 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
   const attentionTasks = tasks.filter(isTaskAttention);
   const claimableTasks = tasks.filter((task) => task.status === TASK_STATUS_CLAIMABLE);
   const draftTasks = tasks.filter((task) => task.status === TASK_STATUS_DRAFT);
+  const completedTasks = React.useMemo(
+    () =>
+      tasks
+        .filter((task) => task.status === TASK_STATUS_COMPLETED)
+        .sort((left, right) => taskCompletedSortTime(right).localeCompare(taskCompletedSortTime(left))),
+    [tasks],
+  );
 
   return (
     <main className="app-shell">
@@ -560,25 +568,47 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                 </button>
               </div>
             </div>
-            <SectionHeader title="进行中的任务" detail="任务从这里分配给后台 worker" />
-            <div className="task-lanes">
-              <TaskLane
-                title="进行中"
-                tasks={activeTasks}
-                workers={workers}
-                onEdit={setNextStepTask}
-                onOpenWorker={(worker) => setActiveView(worker.id)}
-              />
-              <TaskLane
-                title="需要确认"
-                tasks={attentionTasks}
-                workers={workers}
-                onEdit={setNextStepTask}
-                onOpenWorker={(worker) => setActiveView(worker.id)}
-              />
-              <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
-              <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+            <div className="task-board-tabs">
+              <button
+                className={taskBoardMode === "active" ? "active" : ""}
+                type="button"
+                onClick={() => setTaskBoardMode("active")}
+              >
+                进行中的任务
+                <span>{activeTasks.length + attentionTasks.length + claimableTasks.length + draftTasks.length}</span>
+              </button>
+              <button
+                className={taskBoardMode === "completed" ? "active" : ""}
+                type="button"
+                onClick={() => setTaskBoardMode("completed")}
+              >
+                已完成任务
+                <span>{completedTasks.length}</span>
+              </button>
+              <small>{taskBoardMode === "active" ? "任务从这里分配给后台 worker" : "按完成时间倒序"}</small>
             </div>
+            {taskBoardMode === "active" ? (
+              <div className="task-lanes">
+                <TaskLane
+                  title="进行中"
+                  tasks={activeTasks}
+                  workers={workers}
+                  onEdit={setNextStepTask}
+                  onOpenWorker={(worker) => setActiveView(worker.id)}
+                />
+                <TaskLane
+                  title="需要确认"
+                  tasks={attentionTasks}
+                  workers={workers}
+                  onEdit={setNextStepTask}
+                  onOpenWorker={(worker) => setActiveView(worker.id)}
+                />
+                <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+                <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+              </div>
+            ) : (
+              <CompletedTaskList tasks={completedTasks} workers={workers} />
+            )}
             <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
           </section>
         </section>
@@ -880,11 +910,12 @@ function SmartControlPanel({
   const [autoReview, setAutoReview] = React.useState(false);
   const [autoConfirm, setAutoConfirm] = React.useState(false);
   const [autoMerge, setAutoMerge] = React.useState(false);
+  const [autoClose, setAutoClose] = React.useState(false);
   const [intervalSeconds, setIntervalSeconds] = React.useState(15);
   const [running, setRunning] = React.useState(false);
   const [logs, setLogs] = React.useState<string[]>(() => loadSmartControlLogs());
   const cycleRunningRef = React.useRef(false);
-  const latestStateRef = React.useRef({ tasks, workers, autoAssign, autoReview, autoMerge, onChanged });
+  const latestStateRef = React.useRef({ tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged });
   const visibleLogs = logs.slice(-SMART_CONTROL_VISIBLE_LOG_LIMIT);
   const options = React.useMemo(
     () =>
@@ -893,8 +924,9 @@ function SmartControlPanel({
         autoReview ? "自动审核" : "",
         autoConfirm ? "自动确认(慎用)" : "",
         autoMerge ? "自动合并" : "",
+        autoClose ? "自动关闭任务" : "",
       ].filter(Boolean),
-    [autoAssign, autoConfirm, autoMerge, autoReview],
+    [autoAssign, autoClose, autoConfirm, autoMerge, autoReview],
   );
 
   const appendLog = React.useCallback((message: string) => {
@@ -906,8 +938,8 @@ function SmartControlPanel({
   }, [logs]);
 
   React.useEffect(() => {
-    latestStateRef.current = { tasks, workers, autoAssign, autoReview, autoMerge, onChanged };
-  }, [tasks, workers, autoAssign, autoReview, autoMerge, onChanged]);
+    latestStateRef.current = { tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged };
+  }, [tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged]);
 
   const runCycle = React.useCallback(async () => {
     if (cycleRunningRef.current) {
@@ -952,6 +984,21 @@ function SmartControlPanel({
           await api(`/tasks/${task.id}/merge`, { method: "POST" });
           actionCount += 1;
           appendLog(`TASK-${task.id} 已发送自动合并给 ${worker.name}`);
+        }
+      }
+
+      if (snapshot.autoClose) {
+        const mergedTasks = snapshot.tasks.filter((task) => task.status === TASK_STATUS_MERGED);
+        for (const task of mergedTasks) {
+          await api(`/tasks/${task.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              status: TASK_STATUS_COMPLETED,
+              userConfirmedCompleted: true,
+            }),
+          });
+          actionCount += 1;
+          appendLog(`TASK-${task.id} 已自动关闭为已完成`);
         }
       }
 
@@ -1033,6 +1080,10 @@ function SmartControlPanel({
         <label className="inline-check">
           <input type="checkbox" checked={autoMerge} onChange={(event) => setAutoMerge(event.target.checked)} />
           <span>自动合并</span>
+        </label>
+        <label className="inline-check">
+          <input type="checkbox" checked={autoClose} onChange={(event) => setAutoClose(event.target.checked)} />
+          <span>自动关闭任务</span>
         </label>
         <label className="smart-interval">
           <span>检查间隔</span>
@@ -1138,6 +1189,64 @@ function TaskLane({
         {!tasks.length ? <div className="empty-row">暂无任务</div> : null}
       </div>
     </div>
+  );
+}
+
+function CompletedTaskList({ tasks, workers }: { tasks: Task[]; workers: Worker[] }) {
+  const [historyTask, setHistoryTask] = React.useState<Task | null>(null);
+  const [messages, setMessages] = React.useState<string[]>([]);
+  const [loading, setLoading] = React.useState(false);
+  const [error, setError] = React.useState("");
+
+  async function openHistory(task: Task) {
+    if (!task.sessionId) return;
+    setHistoryTask(task);
+    setLoading(true);
+    try {
+      setMessages(await api<string[]>(`/tasks/${task.id}/session-events?limit=0`));
+      setError("");
+    } catch (err) {
+      setError(String(err));
+      setMessages([]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="completed-task-list">
+        <div className="completed-task-row header">
+          <span>任务ID</span>
+          <span>名称</span>
+          <span>工作目录</span>
+          <span>Worker</span>
+          <span>完成时间</span>
+          <span>会话</span>
+        </div>
+        {tasks.map((task) => (
+          <div className="completed-task-row" key={task.id}>
+            <strong>TASK-{task.id}</strong>
+            <span title={task.brief}>{task.brief}</span>
+            <span title={task.workDir || ""}>{task.workDir || "-"}</span>
+            <span>{workerNameForTask(task, workers)}</span>
+            <span>{task.endTime || task.updatedAt}</span>
+            <button type="button" disabled={!task.sessionId || loading} onClick={() => void openHistory(task)}>
+              <History size={14} />
+              查看会话
+            </button>
+          </div>
+        ))}
+        {!tasks.length ? <div className="empty-row">暂无已完成任务</div> : null}
+      </div>
+      {historyTask ? (
+        <Modal title={`TASK-${historyTask.id} 会话历史`} subtitle={historyTask.sessionId || "无 session"} onClose={() => setHistoryTask(null)} wide>
+          {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+          {loading ? <StateBand icon={<Clock size={16} />} text="正在读取会话历史" /> : null}
+          <SessionMessageList messages={messages} emptyText="暂无会话历史" full />
+        </Modal>
+      ) : null}
+    </>
   );
 }
 
@@ -3009,6 +3118,10 @@ function taskTitlePreview(value: string) {
   const text = value.trim();
   if (text.length <= 20) return text;
   return `${text.slice(0, 19)}…`;
+}
+
+function taskCompletedSortTime(task: Task) {
+  return task.endTime || task.updatedAt || task.createdAt;
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

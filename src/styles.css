@@ -386,11 +386,114 @@ button:disabled {
   margin: 0 0 4px;
 }
 
+.task-board-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-board-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  padding: 0 12px;
+  background: #ffffff;
+  color: #46566b;
+  font-weight: 780;
+}
+
+.task-board-tabs button.active {
+  border-color: #8aaee3;
+  background: #eef6ff;
+  color: #1d4f91;
+}
+
+.task-board-tabs button span {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #e8eef6;
+  color: #334155;
+  font-size: 12px;
+}
+
+.task-board-tabs button.active span {
+  background: #d8e9ff;
+  color: #1d4f91;
+}
+
+.task-board-tabs small {
+  min-width: 0;
+  color: #647386;
+  font-size: 12px;
+}
+
 .task-lanes {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   min-height: 0;
+}
+
+.completed-task-list {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.completed-task-row {
+  display: grid;
+  grid-template-columns: 96px minmax(180px, 1.4fr) minmax(180px, 1.2fr) minmax(120px, 0.8fr) 170px 112px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #edf1f6;
+  color: #344256;
+  font-size: 13px;
+}
+
+.completed-task-row.header {
+  min-height: 36px;
+  background: #f3f7fb;
+  color: #607085;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.completed-task-row:last-child {
+  border-bottom: 0;
+}
+
+.completed-task-row strong,
+.completed-task-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.completed-task-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #334155;
 }
 
 .task-lane {
@@ -1956,6 +2059,31 @@ button:disabled {
   .task-lanes {
     grid-template-columns: 1fr;
     gap: 8px;
+  }
+
+  .task-board-tabs {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .task-board-tabs button {
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 13px;
+  }
+
+  .task-board-tabs small {
+    flex-basis: 100%;
+  }
+
+  .completed-task-list {
+    overflow: auto;
+  }
+
+  .completed-task-row {
+    grid-template-columns: 74px minmax(160px, 1fr) minmax(140px, 0.8fr) 96px 130px 98px;
+    min-width: 720px;
+    padding: 7px 9px;
   }
 
   .task-card {
