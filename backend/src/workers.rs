@@ -921,10 +921,10 @@ fn build_assignment_prompt(brief: &str, detail: Option<&str>, task_id: i64) -> S
    - 更新任务: PATCH {api_base}/api/tasks/{task_id}
    - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"待审核"}}'
    - 示例: Invoke-RestMethod -Method Patch -Uri "{api_base}/api/tasks/{task_id}" -ContentType "application/json" -Body '{{"status":"计划待确认","detail":"这里写计划"}}'
-3. 如果需要计划，请先把任务状态更新为 计划待确认，并在回复里说明等待用户确认。
+3. 如果计划需要用户确认才能继续，把任务状态更新为 计划待确认，并明确告诉用户正在等待确认；同时把详细计划再输出一份更容易人工阅读的 HTML，上传 R2，并把 HTML 链接更新到任务详情里。
 4. 如果这次是在 review 已有任务相关代码，不要创建新任务；把当前任务状态更新为 审核中，并把 review 结果写回当前任务。
 5. 不要自行把任务设为 已完成，只有用户明确要求时才允许。
-6. 完成开发和自测后，把任务状态更新为 待审核，并在回复里说明验证结果。
+6. 实现和自测完成后，把任务状态更新为 待审核，并汇报验证结果。
 7. 所有改动保持在当前工作目录内。
 "#,
         detail = detail.unwrap_or("-")
