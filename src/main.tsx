@@ -1081,7 +1081,8 @@ function TaskNextStepDialog({
   const [loadingMessages, setLoadingMessages] = React.useState(false);
   const isReviewPending = task.status === TASK_STATUS_REVIEW_PENDING;
   const isPlanReview = task.status === TASK_STATUS_PLAN_REVIEW;
-  const hideTransferControls = isReviewPending || isPlanReview;
+  const isMergePending = task.status === TASK_STATUS_MERGE_PENDING;
+  const hideTransferControls = isReviewPending || isPlanReview || isMergePending;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -1303,6 +1304,16 @@ function TaskNextStepDialog({
             </button>
             <button className="automation-button" disabled title="预留功能">
               自动确认
+            </button>
+          </>
+        ) : isMergePending ? (
+          <>
+            <button className="danger-button" disabled={saving} onClick={() => void closeTask()}>
+              关闭任务
+            </button>
+            <button disabled={saving || !currentWorkerId} onClick={() => void mergeTask()}>
+              <GitMerge size={15} />
+              合并到 master
             </button>
           </>
         ) : (
