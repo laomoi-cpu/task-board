@@ -17,12 +17,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::HashMap,
+    fs,
     net::{IpAddr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
 };
-use task_store::{TaskCreate, TaskPatch, TaskStore};
+use task_store::{Task, TaskCreate, TaskPatch, TaskStatus, TaskStore};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -48,6 +49,7 @@ struct AppState {
     worker_creation_jobs: WorkerCreationJobs,
     api_token: Arc<String>,
     bind_addr: SocketAddr,
+    session_snapshot_dir: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -222,6 +224,7 @@ async fn main() -> Result<()> {
         worker_creation_jobs: WorkerCreationJobs::default(),
         api_token: Arc::clone(&api_token),
         bind_addr: addr,
+        session_snapshot_dir: data_dir.join("session_snapshots"),
     };
 
     let app = Router::new()
@@ -236,6 +239,10 @@ async fn main() -> Result<()> {
         )
         .route("/api/tasks/:id/worker-events", get(task_worker_events))
         .route("/api/tasks/:id/session-events", get(task_session_events))
+        .route(
+            "/api/tasks/:id/session-snapshot",
+            get(task_session_snapshot),
+        )
         .route("/api/tasks/:id/transfer", post(transfer_task))
         .route("/api/tasks/:id/merge", post(merge_task))
         .route("/api/assignment-jobs", post(start_assignment_job))
@@ -457,6 +464,7 @@ async fn update_task(
     AxumPath(id): AxumPath<i64>,
     Json(mut input): Json<TaskPatch>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let should_capture_session = input.status == Some(TaskStatus::Completed);
     if let Some(Some(session_id)) = input.session_id.as_ref() {
         attach_worker_id_from_session(&state, &mut input.worker_id, Some(session_id))?;
     }
@@ -464,6 +472,9 @@ async fn update_task(
         .tasks
         .update(id, input)?
         .ok_or_else(|| ApiError::not_found(format!("task {id} not found")))?;
+    if should_capture_session {
+        capture_task_session_snapshot(&state.session_snapshot_dir, &task)?;
+    }
     state.workers.refresh_task_membership(id).await?;
     Ok(Json(json!({ "ok": true, "data": task })))
 }
@@ -512,6 +523,31 @@ async fn task_session_events(
     Ok(Json(json!({
         "ok": true,
         "data": events,
+    })))
+}
+
+async fn task_session_snapshot(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if state.tasks.get(id)?.is_none() {
+        return Err(ApiError::not_found(format!("task {id} not found")));
+    }
+    let path = task_session_snapshot_path(&state.session_snapshot_dir, id);
+    if !path.exists() {
+        return Err(ApiError::not_found(format!(
+            "task {id} has no saved session snapshot"
+        )));
+    }
+    let raw = fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))
+        .map_err(ApiError::internal)?;
+    let snapshot = serde_json::from_str::<serde_json::Value>(&raw)
+        .with_context(|| format!("failed to parse {}", path.display()))
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({
+        "ok": true,
+        "data": snapshot,
     })))
 }
 
@@ -1444,6 +1480,36 @@ fn pairing_urls(bind_addr: SocketAddr) -> Vec<String> {
         .into_iter()
         .map(|ip| format!("http://{ip}:{port}/api"))
         .collect()
+}
+
+fn capture_task_session_snapshot(root: &Path, task: &Task) -> Result<()> {
+    fs::create_dir_all(root)?;
+    let events = if let Some(session_id) = task.session_id.as_deref() {
+        sessions::read_session_events(session_id, 0)?
+    } else {
+        Vec::new()
+    };
+    let snapshot = json!({
+        "format": "task-board-session-snapshot-v1",
+        "taskId": task.id,
+        "brief": task.brief,
+        "status": task.status,
+        "sessionId": task.session_id,
+        "workerId": task.worker_id,
+        "workDir": task.work_dir,
+        "gitBranch": task.git_branch,
+        "capturedAt": chrono::Utc::now().to_rfc3339(),
+        "eventCount": events.len(),
+        "events": events,
+    });
+    let path = task_session_snapshot_path(root, task.id);
+    let bytes = serde_json::to_vec_pretty(&snapshot)?;
+    fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+fn task_session_snapshot_path(root: &Path, task_id: i64) -> PathBuf {
+    root.join(format!("task-{task_id}.json"))
 }
 
 fn preferred_lan_ip() -> Option<IpAddr> {

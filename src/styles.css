@@ -484,7 +484,7 @@ button:disabled {
 
 .completed-task-row {
   display: grid;
-  grid-template-columns: 96px minmax(180px, 1.4fr) minmax(180px, 1.2fr) minmax(120px, 0.8fr) 170px 112px;
+  grid-template-columns: 96px minmax(180px, 1.4fr) minmax(180px, 1.2fr) minmax(120px, 0.8fr) 170px 210px;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -515,6 +515,13 @@ button:disabled {
   white-space: nowrap;
 }
 
+.completed-task-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .completed-task-row button {
   display: inline-flex;
   align-items: center;
@@ -525,6 +532,29 @@ button:disabled {
   border-radius: 7px;
   background: #ffffff;
   color: #334155;
+}
+
+.snapshot-view {
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+}
+
+.snapshot-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #46566b;
+  font-family: var(--mono-font);
+  font-size: 12px;
+}
+
+.snapshot-meta span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .task-lane {
@@ -2114,7 +2144,7 @@ button:disabled {
   .completed-task-pagination {
     flex-wrap: wrap;
     gap: 5px;
-    min-width: 720px;
+    min-width: 820px;
     padding: 7px 9px;
   }
 
@@ -2123,8 +2153,8 @@ button:disabled {
   }
 
   .completed-task-row {
-    grid-template-columns: 74px minmax(160px, 1fr) minmax(140px, 0.8fr) 96px 130px 98px;
-    min-width: 720px;
+    grid-template-columns: 74px minmax(160px, 1fr) minmax(140px, 0.8fr) 96px 130px 190px;
+    min-width: 820px;
     padding: 7px 9px;
   }
 

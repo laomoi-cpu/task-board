@@ -62,6 +62,19 @@ type CompletedTasksPage = {
   offset: number;
 };
 
+type TaskSessionSnapshot = {
+  taskId: number;
+  brief: string;
+  status: string;
+  sessionId?: string | null;
+  workerId?: string | null;
+  workDir?: string | null;
+  gitBranch?: string | null;
+  capturedAt: string;
+  eventCount: number;
+  events: string[];
+};
+
 type Worker = {
   id: string;
   name: string;
@@ -1201,8 +1214,11 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [total, setTotal] = React.useState(0);
   const [historyTask, setHistoryTask] = React.useState<Task | null>(null);
+  const [snapshotTask, setSnapshotTask] = React.useState<Task | null>(null);
   const [messages, setMessages] = React.useState<string[]>([]);
+  const [snapshot, setSnapshot] = React.useState<TaskSessionSnapshot | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const [snapshotLoading, setSnapshotLoading] = React.useState(false);
   const [pageLoading, setPageLoading] = React.useState(false);
   const [error, setError] = React.useState("");
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -1242,6 +1258,20 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
     }
   }
 
+  async function openSnapshot(task: Task) {
+    setSnapshotTask(task);
+    setSnapshot(null);
+    setSnapshotLoading(true);
+    try {
+      setSnapshot(await api<TaskSessionSnapshot>(`/tasks/${task.id}/session-snapshot`));
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSnapshotLoading(false);
+    }
+  }
+
   return (
     <>
       <div className="completed-task-list">
@@ -1270,7 +1300,7 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
           <span>工作目录</span>
           <span>Worker</span>
           <span>完成时间</span>
-          <span>会话</span>
+          <span>历史</span>
         </div>
         {tasks.map((task) => (
           <div className="completed-task-row" key={task.id}>
@@ -1279,10 +1309,16 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
             <span title={task.workDir || ""}>{task.workDir || "-"}</span>
             <span>{workerNameForTask(task, workers)}</span>
             <span>{task.endTime || task.updatedAt}</span>
-            <button type="button" disabled={!task.sessionId || loading} onClick={() => void openHistory(task)}>
-              <History size={14} />
-              查看会话
-            </button>
+            <span className="completed-task-actions">
+              <button type="button" disabled={!task.sessionId || loading} onClick={() => void openHistory(task)}>
+                <History size={14} />
+                当前会话
+              </button>
+              <button type="button" disabled={snapshotLoading} onClick={() => void openSnapshot(task)}>
+                <History size={14} />
+                历史快照
+              </button>
+            </span>
           </div>
         ))}
         {!tasks.length ? <div className="empty-row">{pageLoading ? "正在读取已完成任务" : "暂无已完成任务"}</div> : null}
@@ -1292,6 +1328,23 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
           {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
           {loading ? <StateBand icon={<Clock size={16} />} text="正在读取会话历史" /> : null}
           <SessionMessageList messages={messages} emptyText="暂无会话历史" full />
+        </Modal>
+      ) : null}
+      {snapshotTask ? (
+        <Modal title={`TASK-${snapshotTask.id} 历史快照`} subtitle={snapshot?.capturedAt || "未读取"} onClose={() => setSnapshotTask(null)} wide>
+          {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
+          {snapshotLoading ? <StateBand icon={<Clock size={16} />} text="正在读取历史快照" /> : null}
+          {snapshot ? (
+            <div className="snapshot-view">
+              <div className="snapshot-meta">
+                <span>Session: {snapshot.sessionId || "无"}</span>
+                <span>Worker: {snapshot.workerId || "无"}</span>
+                <span>工作目录: {snapshot.workDir || "无"}</span>
+                <span>消息: {snapshot.eventCount}</span>
+              </div>
+              <SessionMessageList messages={snapshot.events} emptyText="快照中没有会话消息" full />
+            </div>
+          ) : null}
         </Modal>
       ) : null}
     </>
