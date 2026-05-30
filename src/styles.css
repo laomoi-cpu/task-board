@@ -243,6 +243,133 @@ button:disabled {
   font-size: 13px;
 }
 
+.smart-control-panel {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: 14px;
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid #d8e1ec;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.smart-control-options {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.smart-control-title,
+.smart-control-log header,
+.smart-interval {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.smart-control-title strong,
+.smart-control-log header strong {
+  font-size: 15px;
+}
+
+.smart-control-title span,
+.smart-control-log header span,
+.smart-interval small {
+  color: #65758a;
+  font-size: 12px;
+}
+
+.smart-interval {
+  justify-content: flex-start;
+}
+
+.smart-interval input {
+  width: 88px;
+  height: 34px;
+  padding: 6px 8px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.run-switch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 132px;
+  height: 38px;
+  padding: 4px 14px 4px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #526174;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.run-switch span {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.run-switch strong {
+  font-size: 13px;
+  font-weight: 780;
+}
+
+.run-switch.running {
+  border-color: #16a46f;
+  background: #ebfbf4;
+  color: #0f7a55;
+}
+
+.run-switch.running span {
+  background: #16a46f;
+  transform: translateX(84px);
+}
+
+.run-switch.running strong {
+  transform: translateX(-34px);
+}
+
+.smart-control-log {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 150px;
+  border: 1px solid #dbe3ed;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.smart-control-log header {
+  padding: 9px 12px;
+  border-bottom: 1px solid #edf1f6;
+}
+
+.smart-log-lines {
+  min-height: 0;
+  max-height: 170px;
+  overflow: auto;
+  padding: 9px 12px;
+  background: #0b1118;
+  color: #d2d8df;
+  font-family: var(--mono-font);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.smart-log-lines p {
+  margin: 0 0 4px;
+}
+
 .task-lanes {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

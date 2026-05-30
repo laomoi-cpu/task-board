@@ -502,6 +502,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
               <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
               <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
             </div>
+            <SmartControlPanel />
           </section>
         </section>
         {workers.map((worker) => (
@@ -751,6 +752,98 @@ function MobilePairingScreen({ onPaired }: { onPaired: (config: PairingConfig) =
         </button>
       </section>
     </main>
+  );
+}
+
+function SmartControlPanel() {
+  const [autoAssign, setAutoAssign] = React.useState(true);
+  const [autoReview, setAutoReview] = React.useState(false);
+  const [autoMerge, setAutoMerge] = React.useState(false);
+  const [intervalSeconds, setIntervalSeconds] = React.useState(15);
+  const [running, setRunning] = React.useState(false);
+  const [logs, setLogs] = React.useState<string[]>([]);
+  const options = React.useMemo(
+    () =>
+      [
+        autoAssign ? "自动分配任务" : "",
+        autoReview ? "自动审核" : "",
+        autoMerge ? "自动合并" : "",
+      ].filter(Boolean),
+    [autoAssign, autoMerge, autoReview],
+  );
+
+  const appendLog = React.useCallback((message: string) => {
+    setLogs((current) => [...current.slice(-99), `${new Date().toLocaleTimeString()}  ${message}`]);
+  }, []);
+
+  React.useEffect(() => {
+    if (!running) return undefined;
+    appendLog(`智能总控已启动，检查间隔 ${intervalSeconds}s`);
+    const timer = window.setInterval(() => {
+      appendLog(options.length ? `检查中: ${options.join(" / ")}。执行逻辑待配置。` : "检查中: 未启用任何自动项。");
+    }, Math.max(1, intervalSeconds) * 1000);
+    return () => window.clearInterval(timer);
+  }, [appendLog, autoAssign, autoMerge, autoReview, intervalSeconds, options, running]);
+
+  function toggleRunning() {
+    setRunning((current) => {
+      const next = !current;
+      appendLog(next ? "收到启动指令" : "收到停止指令");
+      return next;
+    });
+  }
+
+  return (
+    <section className="smart-control-panel" aria-label="智能总控">
+      <div className="smart-control-options">
+        <div className="smart-control-title">
+          <strong>智能总控</strong>
+          <span>{running ? "执行中" : "未执行"}</span>
+        </div>
+        <label className="inline-check">
+          <input type="checkbox" checked={autoAssign} onChange={(event) => setAutoAssign(event.target.checked)} />
+          <span>自动分配任务</span>
+        </label>
+        <label className="inline-check">
+          <input type="checkbox" checked={autoReview} onChange={(event) => setAutoReview(event.target.checked)} />
+          <span>自动审核</span>
+        </label>
+        <label className="inline-check">
+          <input type="checkbox" checked={autoMerge} onChange={(event) => setAutoMerge(event.target.checked)} />
+          <span>自动合并</span>
+        </label>
+        <label className="smart-interval">
+          <span>检查间隔</span>
+          <input
+            type="number"
+            min={1}
+            max={3600}
+            value={intervalSeconds}
+            onChange={(event) => setIntervalSeconds(Math.max(1, Number(event.target.value) || 1))}
+          />
+          <small>秒</small>
+        </label>
+        <button
+          className={`run-switch ${running ? "running" : ""}`}
+          type="button"
+          role="switch"
+          aria-checked={running}
+          onClick={toggleRunning}
+        >
+          <span />
+          <strong>{running ? "执行中" : "执行"}</strong>
+        </button>
+      </div>
+      <div className="smart-control-log">
+        <header>
+          <strong>执行日志</strong>
+          <span>{logs.length}</span>
+        </header>
+        <div className="smart-log-lines">
+          {logs.length ? logs.map((line, index) => <p key={`${line}-${index}`}>{line}</p>) : <p>暂无日志</p>}
+        </div>
+      </div>
+    </section>
   );
 }
 
