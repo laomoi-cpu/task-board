@@ -147,6 +147,8 @@ type PairingConfig = {
 
 const importMeta = import.meta as unknown as { env?: { VITE_TASK_BOARD_API?: string } };
 const PAIRING_STORAGE_KEY = "task-board.mobilePairing";
+const SMART_CONTROL_LOG_STORAGE_KEY = "task-board.smartControl.logs";
+const SMART_CONTROL_VISIBLE_LOG_LIMIT = 300;
 const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
   ? [importMeta.env.VITE_TASK_BOARD_API]
   : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
@@ -248,6 +250,25 @@ function clearPairingConfig() {
   window.localStorage.removeItem(PAIRING_STORAGE_KEY);
   activePairingConfig = null;
   activeApiBase = API_BASES[0];
+}
+
+function loadSmartControlLogs() {
+  try {
+    const raw = window.localStorage.getItem(SMART_CONTROL_LOG_STORAGE_KEY);
+    if (!raw) return [];
+    const value = JSON.parse(raw);
+    return Array.isArray(value) ? value.filter((line): line is string => typeof line === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSmartControlLogs(logs: string[]) {
+  try {
+    window.localStorage.setItem(SMART_CONTROL_LOG_STORAGE_KEY, JSON.stringify(logs));
+  } catch {
+    // Keep the in-memory log usable even if the browser storage quota is hit.
+  }
 }
 
 function normalizeApiBase(value: string) {
@@ -761,7 +782,8 @@ function SmartControlPanel() {
   const [autoMerge, setAutoMerge] = React.useState(false);
   const [intervalSeconds, setIntervalSeconds] = React.useState(15);
   const [running, setRunning] = React.useState(false);
-  const [logs, setLogs] = React.useState<string[]>([]);
+  const [logs, setLogs] = React.useState<string[]>(() => loadSmartControlLogs());
+  const visibleLogs = logs.slice(-SMART_CONTROL_VISIBLE_LOG_LIMIT);
   const options = React.useMemo(
     () =>
       [
@@ -773,8 +795,12 @@ function SmartControlPanel() {
   );
 
   const appendLog = React.useCallback((message: string) => {
-    setLogs((current) => [...current.slice(-99), `${new Date().toLocaleTimeString()}  ${message}`]);
+    setLogs((current) => [...current, `${new Date().toLocaleString()}  ${message}`]);
   }, []);
+
+  React.useEffect(() => {
+    saveSmartControlLogs(logs);
+  }, [logs]);
 
   React.useEffect(() => {
     if (!running) return undefined;
@@ -837,10 +863,10 @@ function SmartControlPanel() {
       <div className="smart-control-log">
         <header>
           <strong>执行日志</strong>
-          <span>{logs.length}</span>
+          <span>{visibleLogs.length}/{logs.length}</span>
         </header>
         <div className="smart-log-lines">
-          {logs.length ? logs.map((line, index) => <p key={`${line}-${index}`}>{line}</p>) : <p>暂无日志</p>}
+          {visibleLogs.length ? visibleLogs.map((line, index) => <p key={`${line}-${index}`}>{line}</p>) : <p>暂无日志</p>}
         </div>
       </div>
     </section>
