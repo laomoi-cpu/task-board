@@ -1217,6 +1217,7 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
   const [snapshotTask, setSnapshotTask] = React.useState<Task | null>(null);
   const [messages, setMessages] = React.useState<string[]>([]);
   const [snapshot, setSnapshot] = React.useState<TaskSessionSnapshot | null>(null);
+  const [snapshotMissing, setSnapshotMissing] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
   const [snapshotLoading, setSnapshotLoading] = React.useState(false);
   const [pageLoading, setPageLoading] = React.useState(false);
@@ -1261,12 +1262,19 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
   async function openSnapshot(task: Task) {
     setSnapshotTask(task);
     setSnapshot(null);
+    setSnapshotMissing(false);
     setSnapshotLoading(true);
     try {
       setSnapshot(await api<TaskSessionSnapshot>(`/tasks/${task.id}/session-snapshot`));
       setError("");
     } catch (err) {
-      setError(String(err));
+      const message = String(err);
+      if (message.includes("no saved session snapshot") || message.includes("404")) {
+        setSnapshotMissing(true);
+        setError("");
+      } else {
+        setError(message);
+      }
     } finally {
       setSnapshotLoading(false);
     }
@@ -1334,6 +1342,7 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
         <Modal title={`TASK-${snapshotTask.id} 历史快照`} subtitle={snapshot?.capturedAt || "未读取"} onClose={() => setSnapshotTask(null)} wide>
           {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
           {snapshotLoading ? <StateBand icon={<Clock size={16} />} text="正在读取历史快照" /> : null}
+          {snapshotMissing ? <StateBand icon={<Info size={16} />} text="暂无历史快照；只有关闭任务之后才会自动保存快照" /> : null}
           {snapshot ? (
             <div className="snapshot-view">
               <div className="snapshot-meta">
