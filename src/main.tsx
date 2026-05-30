@@ -158,8 +158,10 @@ type PairingConfig = {
 
 const importMeta = import.meta as unknown as { env?: { VITE_TASK_BOARD_API?: string } };
 const PAIRING_STORAGE_KEY = "task-board.mobilePairing";
+const PUBLIC_PAIRING_URL_STORAGE_KEY = "task-board.publicPairingUrl";
 const SMART_CONTROL_LOG_STORAGE_KEY = "task-board.smartControl.logs";
 const SMART_CONTROL_VISIBLE_LOG_LIMIT = 300;
+const TERMINAL_VISIBLE_EVENT_LIMIT = 100;
 const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
   ? [importMeta.env.VITE_TASK_BOARD_API]
   : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
@@ -261,6 +263,26 @@ function clearPairingConfig() {
   window.localStorage.removeItem(PAIRING_STORAGE_KEY);
   activePairingConfig = null;
   activeApiBase = API_BASES[0];
+}
+
+function loadPublicPairingUrl() {
+  try {
+    return window.localStorage.getItem(PUBLIC_PAIRING_URL_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function savePublicPairingUrl(value: string) {
+  try {
+    if (value.trim()) {
+      window.localStorage.setItem(PUBLIC_PAIRING_URL_STORAGE_KEY, value.trim());
+    } else {
+      window.localStorage.removeItem(PUBLIC_PAIRING_URL_STORAGE_KEY);
+    }
+  } catch {
+    // Pairing still works with the local QR code if browser storage fails.
+  }
 }
 
 function loadSmartControlLogs() {
@@ -657,7 +679,9 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
 function SettingsDialog({ onClose, onResetPairing }: { onClose: () => void; onResetPairing?: () => void }) {
   const [pairing, setPairing] = React.useState<PairingInfo | null>(null);
   const [selectedUrl, setSelectedUrl] = React.useState("");
+  const [publicUrl, setPublicUrl] = React.useState(() => loadPublicPairingUrl());
   const [qrUrl, setQrUrl] = React.useState("");
+  const [publicQrUrl, setPublicQrUrl] = React.useState("");
   const [error, setError] = React.useState("");
 
   React.useEffect(() => {
@@ -693,12 +717,37 @@ function SettingsDialog({ onClose, onResetPairing }: { onClose: () => void; onRe
     };
   }, [pairing, selectedUrl]);
 
+  React.useEffect(() => {
+    savePublicPairingUrl(publicUrl);
+    const normalizedPublicUrl = publicUrl.trim() ? normalizeApiBase(publicUrl) : "";
+    if (!pairing || !normalizedPublicUrl) {
+      setPublicQrUrl("");
+      return;
+    }
+    let cancelled = false;
+    void QRCode.toDataURL(pairingPayload(pairing, normalizedPublicUrl), {
+      margin: 1,
+      width: 280,
+      color: { dark: "#111827", light: "#ffffff" },
+    }).then((url) => {
+      if (!cancelled) setPublicQrUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pairing, publicUrl]);
+
   return (
-    <Modal title="设置" subtitle="手机端配对" onClose={onClose}>
+    <Modal title="设置" subtitle="手机端配对" onClose={onClose} wide>
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="settings-grid">
         <div className="qr-panel">
-          {qrUrl ? <img src={qrUrl} alt="Task Board HTTP QR" /> : <div className="qr-placeholder">Loading QR</div>}
+          <strong>本机访问</strong>
+          {qrUrl ? <img src={qrUrl} alt="Task Board local HTTP QR" /> : <div className="qr-placeholder">Loading QR</div>}
+        </div>
+        <div className="qr-panel">
+          <strong>公网访问</strong>
+          {publicQrUrl ? <img src={publicQrUrl} alt="Task Board public HTTP QR" /> : <div className="qr-placeholder">输入公网 HTTP 地址</div>}
         </div>
         <div className="settings-fields">
           <label>
@@ -710,6 +759,14 @@ function SettingsDialog({ onClose, onResetPairing }: { onClose: () => void; onRe
                 </option>
               ))}
             </select>
+          </label>
+          <label>
+            <span>公网 HTTP 地址</span>
+            <input
+              value={publicUrl}
+              onChange={(event) => setPublicUrl(event.target.value)}
+              placeholder="http://100.67.139.119"
+            />
           </label>
           <label>
             <span>API Token</span>
@@ -2000,6 +2057,7 @@ function WorkerDetailDialog({
   const [currentWorker, setCurrentWorker] = React.useState(worker);
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [eventHistoryOpen, setEventHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
   const [userInputsOpen, setUserInputsOpen] = React.useState(false);
   const [allUserInputs, setAllUserInputs] = React.useState<string[]>([]);
@@ -2032,6 +2090,8 @@ function WorkerDetailDialog({
     () => [...allUserInputs.map((item) => ({ text: item })), ...queuedUserInputs],
     [allUserInputs, queuedUserInputs],
   );
+  const visibleEvents = React.useMemo(() => events.slice(-TERMINAL_VISIBLE_EVENT_LIMIT), [events]);
+  const hiddenEventCount = Math.max(0, events.length - visibleEvents.length);
 
   React.useEffect(() => {
     setCurrentWorker(worker);
@@ -2483,10 +2543,15 @@ function WorkerDetailDialog({
       ) : null}
       <div className="worker-session-layout">
         <div className="worker-events" ref={eventRef}>
-          {events.map((event, index) => {
+          {hiddenEventCount > 0 ? (
+            <button className="event-history-button" type="button" onClick={() => setEventHistoryOpen(true)}>
+              查看更早 {hiddenEventCount} 条
+            </button>
+          ) : null}
+          {visibleEvents.map((event, index) => {
             const parts = splitEventLine(event);
             return (
-              <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
+              <div className={`event-line ${eventTone(event)}`} key={`${events.length - visibleEvents.length + index}-${event}`}>
                 <span className="event-label">{parts.label}</span>
                 <div className="event-content">{renderEventText(parts.text)}</div>
               </div>
@@ -2616,6 +2681,21 @@ function WorkerDetailDialog({
     {userInputsOpen ? (
       <Modal title="全部用户输入" subtitle={currentWorker.sessionId || "无 session"} onClose={() => setUserInputsOpen(false)} wide>
         <UserInputList inputs={allVisibleUserInputs} emptyText="暂无用户输入" full />
+      </Modal>
+    ) : null}
+    {eventHistoryOpen ? (
+      <Modal title="会话历史" subtitle={`${events.length} 条消息`} onClose={() => setEventHistoryOpen(false)} wide>
+        <div className="worker-events event-history-viewer">
+          {events.map((event, index) => {
+            const parts = splitEventLine(event);
+            return (
+              <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>
+                <span className="event-label">{parts.label}</span>
+                <div className="event-content">{renderEventText(parts.text)}</div>
+              </div>
+            );
+          })}
+        </div>
       </Modal>
     ) : null}
     </>
