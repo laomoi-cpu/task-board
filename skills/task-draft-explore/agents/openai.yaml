@@ -1,0 +1,4 @@
+interface:
+  display_name: "Task Draft Explore"
+  short_description: "Explore and save Task Board drafts"
+  default_prompt: "澄清任务需求，产出 HTML 方案并保存为 Task Board 草稿"
