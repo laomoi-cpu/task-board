@@ -124,6 +124,20 @@ type QueuedWorkerMessage = {
   text: string;
 };
 
+function formatLocalDateTime(value?: string | null): string {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 type AssignmentJobStatus = "running" | "succeeded" | "failed";
 
 type AssignmentJob = {
@@ -1316,7 +1330,7 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
             <span title={task.brief}>{task.brief}</span>
             <span title={task.workDir || ""}>{task.workDir || "-"}</span>
             <span>{workerNameForTask(task, workers)}</span>
-            <span>{task.endTime || task.updatedAt}</span>
+            <span>{formatLocalDateTime(task.endTime || task.updatedAt)}</span>
             <span className="completed-task-actions">
               <button type="button" disabled={!task.sessionId || loading} onClick={() => void openHistory(task)}>
                 <History size={14} />
@@ -1339,7 +1353,7 @@ function CompletedTaskList({ workers, onTotalChange }: { workers: Worker[]; onTo
         </Modal>
       ) : null}
       {snapshotTask ? (
-        <Modal title={`TASK-${snapshotTask.id} 历史快照`} subtitle={snapshot?.capturedAt || "未读取"} onClose={() => setSnapshotTask(null)} wide>
+        <Modal title={`TASK-${snapshotTask.id} 历史快照`} subtitle={snapshot ? formatLocalDateTime(snapshot.capturedAt) : "未读取"} onClose={() => setSnapshotTask(null)} wide>
           {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
           {snapshotLoading ? <StateBand icon={<Clock size={16} />} text="正在读取历史快照" /> : null}
           {snapshotMissing ? <StateBand icon={<Info size={16} />} text="暂无历史快照；只有关闭任务之后才会自动保存快照" /> : null}
@@ -2663,7 +2677,7 @@ function WorkerDetailDialog({
         `状态: ${item.status}`,
         `Session: ${item.sessionId || "无"}`,
         `工作目录: ${item.workDir || currentWorker.workDir}`,
-        `更新时间: ${item.updatedAt}`,
+        `更新时间: ${formatLocalDateTime(item.updatedAt)}`,
       ].join("\n"),
     );
   }
