@@ -2147,6 +2147,40 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_work_dir(work_dir: String) -> Result<(), String> {
+    let work_dir = PathBuf::from(work_dir);
+    if !work_dir.is_dir() {
+        return Err(format!("workDir does not exist: {}", work_dir.display()));
+    }
+
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(&work_dir)
+            .spawn()
+            .map_err(|err| format!("failed to open workDir {}: {err}", work_dir.display()))?;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&work_dir)
+            .spawn()
+            .map_err(|err| format!("failed to open workDir {}: {err}", work_dir.display()))?;
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&work_dir)
+            .spawn()
+            .map_err(|err| format!("failed to open workDir {}: {err}", work_dir.display()))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
 fn save_temp_attachment(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
     if bytes.is_empty() {
@@ -2216,6 +2250,7 @@ pub fn run() {
             stop_codex_appserver_lab,
             open_codex_resume_cmd,
             open_external_url,
+            open_work_dir,
             save_temp_attachment,
             launch_worktree_ecodex,
             start_worktree_launch,

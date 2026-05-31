@@ -191,7 +191,7 @@ const PAIRING_STORAGE_KEY = "task-board.mobilePairing";
 const PUBLIC_PAIRING_URL_STORAGE_KEY = "task-board.publicPairingUrl";
 const SMART_CONTROL_LOG_STORAGE_KEY = "task-board.smartControl.logs";
 const SMART_CONTROL_VISIBLE_LOG_LIMIT = 300;
-const TERMINAL_VISIBLE_EVENT_LIMIT = 100;
+const TERMINAL_VISIBLE_EVENT_LIMIT = 50;
 const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
   ? [importMeta.env.VITE_TASK_BOARD_API]
   : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
@@ -387,6 +387,10 @@ async function openCodexResumeCmd(worker: Worker) {
     }
   }
   await api(`/workers/${worker.id}/open-cmd`, { method: "POST" });
+}
+
+async function openWorkerDirectory(worker: Worker) {
+  await invoke("open_work_dir", { workDir: worker.workDir });
 }
 
 async function saveComposerAttachment(file: File, source: ComposerAttachment["source"]): Promise<ComposerAttachment> {
@@ -2287,6 +2291,8 @@ function WorkerDetailDialog({
   const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [eventHistoryOpen, setEventHistoryOpen] = React.useState(false);
+  const [eventHistoryLoading, setEventHistoryLoading] = React.useState(false);
+  const [historyEvents, setHistoryEvents] = React.useState<string[]>([]);
   const [history, setHistory] = React.useState<WorkerTaskHistory[]>([]);
   const [userInputsOpen, setUserInputsOpen] = React.useState(false);
   const [allUserInputs, setAllUserInputs] = React.useState<string[]>([]);
@@ -2315,8 +2321,7 @@ function WorkerDetailDialog({
     () => [...allUserInputs.map((item) => ({ text: item })), ...queuedUserInputs],
     [allUserInputs, queuedUserInputs],
   );
-  const visibleEvents = React.useMemo(() => events.slice(-TERMINAL_VISIBLE_EVENT_LIMIT), [events]);
-  const hiddenEventCount = Math.max(0, events.length - visibleEvents.length);
+  const visibleEvents = events;
 
   React.useEffect(() => {
     setCurrentWorker(worker);
@@ -2358,7 +2363,7 @@ function WorkerDetailDialog({
 
   const refresh = React.useCallback(async () => {
     const [next, nextWorker] = await Promise.all([
-      api<string[]>(`/workers/${worker.id}/events`),
+      api<string[]>(`/workers/${worker.id}/events?limit=${TERMINAL_VISIBLE_EVENT_LIMIT}`),
       api<Worker>(`/workers/${worker.id}`),
     ]);
     setEvents(next);
@@ -2379,6 +2384,19 @@ function WorkerDetailDialog({
       setError(String(err));
     } finally {
       setLoadingUserInputs(false);
+    }
+  }, [worker.id]);
+
+  const openEventHistory = React.useCallback(async () => {
+    setEventHistoryLoading(true);
+    try {
+      setHistoryEvents(await api<string[]>(`/workers/${worker.id}/events?limit=0`));
+      setEventHistoryOpen(true);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setEventHistoryLoading(false);
     }
   }, [worker.id]);
 
@@ -2724,9 +2742,9 @@ function WorkerDetailDialog({
       ) : null}
       <div className="worker-session-layout">
         <div className="worker-events" ref={eventRef}>
-          {hiddenEventCount > 0 ? (
-            <button className="event-history-button" type="button" onClick={() => setEventHistoryOpen(true)}>
-              查看更早 {hiddenEventCount} 条
+          {events.length >= TERMINAL_VISIBLE_EVENT_LIMIT ? (
+            <button className="event-history-button" type="button" onClick={() => void openEventHistory()} disabled={eventHistoryLoading}>
+              {eventHistoryLoading ? "正在读取历史" : "查看全部历史"}
             </button>
           ) : null}
           {visibleEvents.map((event, index) => {
@@ -2789,6 +2807,10 @@ function WorkerDetailDialog({
               ))}
             </select>
           </label>
+          <button className="composer-open-dir" type="button" onClick={() => void openWorkerDirectory(currentWorker).catch((err) => setError(String(err)))} disabled={busy}>
+            <FolderOpen size={14} />
+            打开工作目录
+          </button>
         </div>
         <div
           className={`composer-dropzone ${dragActive ? "drag-active" : ""}`}
@@ -2865,9 +2887,9 @@ function WorkerDetailDialog({
       </Modal>
     ) : null}
     {eventHistoryOpen ? (
-      <Modal title="会话历史" subtitle={`${events.length} 条消息`} onClose={() => setEventHistoryOpen(false)} wide>
+      <Modal title="会话历史" subtitle={`${historyEvents.length} 条消息`} onClose={() => setEventHistoryOpen(false)} wide>
         <div className="worker-events event-history-viewer">
-          {events.map((event, index) => {
+          {historyEvents.map((event, index) => {
             const parts = splitEventLine(event);
             return (
               <div className={`event-line ${eventTone(event)}`} key={`${index}-${event}`}>

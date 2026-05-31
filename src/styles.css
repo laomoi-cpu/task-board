@@ -1873,7 +1873,7 @@ button:disabled {
 
 .terminal-controls {
   display: grid;
-  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) auto;
   align-items: stretch;
   gap: 8px;
   margin-top: 6px;
@@ -1881,7 +1881,7 @@ button:disabled {
 
 .composer-settings {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr) 104px;
   gap: 6px;
   min-width: 0;
 }
@@ -1905,6 +1905,25 @@ button:disabled {
   padding: 6px 8px;
   font-family: var(--mono-font);
   font-size: 12px;
+}
+
+.composer-open-dir {
+  grid-column: 1 / -1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #334155;
+  font-weight: 750;
+}
+
+.composer-open-dir:hover {
+  border-color: #9fb2c9;
+  background: #f8fafc;
 }
 
 .composer-dropzone {

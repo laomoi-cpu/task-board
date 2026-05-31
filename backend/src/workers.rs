@@ -363,12 +363,12 @@ impl WorkerManager {
         }
     }
 
-    pub async fn events(&self, id: &str) -> Option<Vec<String>> {
+    pub async fn events(&self, id: &str, limit: usize) -> Option<Vec<String>> {
         self.workers
             .read()
             .await
             .get(id)
-            .map(|worker| worker.events(300))
+            .map(|worker| worker.events(limit))
     }
 
     pub async fn send(&self, id: &str, text: String) -> Result<()> {
@@ -990,6 +990,9 @@ fn dedupe_events(events: Vec<String>, limit: usize) -> Vec<String> {
         if deduped.last() != Some(&event) {
             deduped.push(event);
         }
+    }
+    if limit == 0 {
+        return deduped;
     }
     let skip = deduped.len().saturating_sub(limit);
     deduped.into_iter().skip(skip).collect()

@@ -776,10 +776,12 @@ async fn delete_worker(
 async fn worker_events(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<SessionEventsQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let limit = query.limit.unwrap_or(50);
     Ok(Json(json!({
         "ok": true,
-        "data": state.workers.events(&id).await.ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?,
+        "data": state.workers.events(&id, limit).await.ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?,
     })))
 }
 
