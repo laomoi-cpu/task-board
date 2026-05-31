@@ -662,7 +662,14 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                     onOpenWorker={(worker) => setActiveView(worker.id)}
                   />
                   <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
-                  <TaskLane title="草稿" tasks={draftTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+                  <TaskLane
+                    title="草稿"
+                    tasks={draftTasks}
+                    workers={workers}
+                    onEdit={setEditingTaskAndOpen}
+                    compact
+                    compactTitleLimit={30}
+                  />
                 </div>
                 <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
               </>
@@ -1186,6 +1193,7 @@ function TaskLane({
   onEdit,
   onOpenWorker,
   compact = false,
+  compactTitleLimit = 20,
 }: {
   title: string;
   tasks: Task[];
@@ -1193,6 +1201,7 @@ function TaskLane({
   onEdit: (task: Task) => void;
   onOpenWorker?: (worker: Worker) => void;
   compact?: boolean;
+  compactTitleLimit?: number;
 }) {
   return (
     <div className="task-lane">
@@ -1235,7 +1244,7 @@ function TaskLane({
                 </span>
               ) : null}
             </div>
-            <h4>{compact ? taskTitlePreview(task.brief) : task.brief}</h4>
+            <h4>{compact ? taskTitlePreview(task.brief, compactTitleLimit) : task.brief}</h4>
             {!compact && task.detail ? <p>{task.detail}</p> : null}
             {!compact ? (
               <footer>
@@ -3414,10 +3423,10 @@ function isWorkerAssignableForNewTask(worker: Worker, tasks: Task[], currentTask
   );
 }
 
-function taskTitlePreview(value: string) {
+function taskTitlePreview(value: string, limit = 20) {
   const text = value.trim();
-  if (text.length <= 20) return text;
-  return `${text.slice(0, 19)}…`;
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 1))}…`;
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
