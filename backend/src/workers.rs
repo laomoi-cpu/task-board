@@ -7,10 +7,13 @@ use crate::{
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Arc, RwLock as StdRwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex as StdMutex, RwLock as StdRwLock,
+    },
 };
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -130,6 +133,7 @@ pub struct WorkerSnapshot {
     pub status: WorkerStatus,
     pub assigned_task_ids: Vec<i64>,
     pub recent_events: Vec<String>,
+    pub queued_messages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -147,6 +151,8 @@ pub struct Worker {
     assigned_task_ids: RwLock<Vec<i64>>,
     session_path: StdRwLock<Option<String>>,
     codex: StdRwLock<Arc<CodexAppServer>>,
+    queued_messages: StdMutex<VecDeque<String>>,
+    queue_flushing: AtomicBool,
 }
 
 impl WorkerManager {
@@ -270,6 +276,8 @@ impl WorkerManager {
             assigned_task_ids: RwLock::new(Vec::new()),
             session_path: StdRwLock::new(persisted.session_path),
             codex: StdRwLock::new(codex),
+            queued_messages: StdMutex::new(VecDeque::new()),
+            queue_flushing: AtomicBool::new(false),
         });
         let snapshot = worker.snapshot();
         self.persist_snapshot(&snapshot)?;
@@ -320,6 +328,8 @@ impl WorkerManager {
             assigned_task_ids: RwLock::new(Vec::new()),
             session_path: StdRwLock::new(session_path),
             codex: StdRwLock::new(codex),
+            queued_messages: StdMutex::new(VecDeque::new()),
+            queue_flushing: AtomicBool::new(false),
         });
         let snapshot = worker.snapshot();
         self.store.upsert(&PersistedWorker {
@@ -363,7 +373,7 @@ impl WorkerManager {
 
     pub async fn send(&self, id: &str, text: String) -> Result<()> {
         let worker = self.ensure_worker_running(id).await?;
-        worker.codex().send_user_message(text)
+        worker.queue_user_message(text).await
     }
 
     pub async fn interrupt(&self, id: &str) -> Result<WorkerSnapshot> {
@@ -689,6 +699,8 @@ impl WorkerManager {
                         ),
                         session_path: StdRwLock::new(persisted.session_path.clone()),
                         codex: StdRwLock::new(codex),
+                        queued_messages: StdMutex::new(VecDeque::new()),
+                        queue_flushing: AtomicBool::new(false),
                     });
                     let snapshot = worker.snapshot();
                     self.store.upsert(&PersistedWorker {
@@ -851,6 +863,13 @@ impl Worker {
             .try_read()
             .map(|items| items.clone())
             .unwrap_or_default();
+        let queued_messages = self
+            .queued_messages
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
         WorkerSnapshot {
             id: self.id.clone(),
             name: self.name.read().unwrap().clone(),
@@ -866,6 +885,56 @@ impl Worker {
             status,
             assigned_task_ids,
             recent_events,
+            queued_messages,
+        }
+    }
+
+    async fn queue_user_message(self: &Arc<Self>, text: String) -> Result<()> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        self.queued_messages.lock().unwrap().push_back(text);
+        self.start_queue_flush();
+        Ok(())
+    }
+
+    fn start_queue_flush(self: &Arc<Self>) {
+        if self.queue_flushing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let worker = Arc::clone(self);
+        tokio::spawn(async move {
+            Arc::clone(&worker).flush_queued_messages().await;
+            worker.queue_flushing.store(false, Ordering::SeqCst);
+            let should_restart = {
+                let queue = worker.queued_messages.lock().unwrap();
+                !queue.is_empty() && worker.codex().is_running()
+            };
+            if should_restart {
+                worker.start_queue_flush();
+            }
+        });
+    }
+
+    async fn flush_queued_messages(self: Arc<Self>) {
+        loop {
+            let codex = self.codex();
+            if !codex.is_running() {
+                break;
+            }
+            if codex.working_since_ms().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                continue;
+            }
+
+            let Some(text) = self.queued_messages.lock().unwrap().pop_front() else {
+                break;
+            };
+            if codex.send_user_message(text.clone()).is_err() {
+                self.queued_messages.lock().unwrap().push_front(text);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
         }
     }
 

@@ -90,6 +90,7 @@ type Worker = {
   status: WorkerStatus;
   assignedTaskIds: number[];
   recentEvents: string[];
+  queuedMessages: string[];
 };
 
 type WorkerTaskHistory = {
@@ -117,11 +118,6 @@ type UserInputListItem = {
   id?: string;
   text: string;
   queued?: boolean;
-};
-
-type QueuedWorkerMessage = {
-  id: string;
-  text: string;
 };
 
 function formatLocalDateTime(value?: string | null): string {
@@ -2300,20 +2296,16 @@ function WorkerDetailDialog({
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
   const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
-  const [queuedMessages, setQueuedMessages] = React.useState<QueuedWorkerMessage[]>([]);
   const [attachmentBusy, setAttachmentBusy] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const eventRef = React.useRef<HTMLDivElement | null>(null);
   const dragDepthRef = React.useRef(0);
-  const currentWorkerRef = React.useRef(worker);
-  const queuedMessagesRef = React.useRef<QueuedWorkerMessage[]>([]);
-  const flushingQueueRef = React.useRef(false);
   const recentUserInputs = React.useMemo(() => userInputsFromEvents(events).slice(-10), [events]);
   const queuedUserInputs = React.useMemo(
-    () => queuedMessages.map((item) => ({ id: item.id, text: item.text, queued: true })),
-    [queuedMessages],
+    () => (currentWorker.queuedMessages ?? []).map((item, index) => ({ id: `queued-${index}`, text: item, queued: true })),
+    [currentWorker.queuedMessages],
   );
   const visibleUserInputs = React.useMemo(
     () => [...recentUserInputs.map((item) => ({ text: item })), ...queuedUserInputs].slice(-10),
@@ -2328,14 +2320,9 @@ function WorkerDetailDialog({
 
   React.useEffect(() => {
     setCurrentWorker(worker);
-    currentWorkerRef.current = worker;
     setModel(worker.model || DEFAULT_CODEX_MODEL);
     setEffort(worker.effort || DEFAULT_CODEX_EFFORT);
   }, [worker]);
-
-  React.useEffect(() => {
-    queuedMessagesRef.current = queuedMessages;
-  }, [queuedMessages]);
 
   React.useEffect(() => {
     if (!rebuildJob || rebuildJob.status !== "running") return;
@@ -2376,7 +2363,6 @@ function WorkerDetailDialog({
     ]);
     setEvents(next);
     setCurrentWorker(nextWorker);
-    currentWorkerRef.current = nextWorker;
   }, [worker.id]);
 
   const loadHistory = React.useCallback(async () => {
@@ -2412,46 +2398,9 @@ function WorkerDetailDialog({
     if (active && historyOpen) void loadHistory();
   }, [active, historyOpen, loadHistory]);
 
-  const flushQueuedMessage = React.useCallback(async () => {
-    const nextMessage = queuedMessagesRef.current[0];
-    const latestWorker = currentWorkerRef.current;
-    if (!nextMessage || flushingQueueRef.current || !latestWorker.running || latestWorker.status === "working") return;
-    flushingQueueRef.current = true;
-    setBusy(true);
-    try {
-      await api(`/workers/${worker.id}/send`, {
-        method: "POST",
-        body: JSON.stringify({ text: nextMessage.text }),
-      });
-      setQueuedMessages((current) => current.filter((item) => item.id !== nextMessage.id));
-      await refresh();
-      onChanged();
-      setError("");
-      window.setTimeout(() => void flushQueuedMessage(), 1200);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      flushingQueueRef.current = false;
-      setBusy(false);
-    }
-  }, [onChanged, refresh, worker.id]);
-
-  React.useEffect(() => {
-    if (!active || !queuedMessages.length || currentWorker.status === "working" || !currentWorker.running) return;
-    void flushQueuedMessage();
-  }, [active, currentWorker.running, currentWorker.status, flushQueuedMessage, queuedMessages.length]);
-
   async function send() {
     const message = buildComposerMessage(text, attachments);
     if (!message.trim()) return;
-    if (currentWorker.status === "working" || queuedMessagesRef.current.length > 0) {
-      setQueuedMessages((current) => [...current, { id: newId(), text: message }]);
-      setText("");
-      setAttachments([]);
-      setError("");
-      if (currentWorker.status !== "working") window.setTimeout(() => void flushQueuedMessage(), 0);
-      return;
-    }
     setBusy(true);
     try {
       await api(`/workers/${worker.id}/send`, {
@@ -2545,7 +2494,6 @@ function WorkerDetailDialog({
     try {
       const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/restart`, { method: "POST" });
       setCurrentWorker(nextWorker);
-      currentWorkerRef.current = nextWorker;
       await refresh();
       onChanged();
       setError("");
