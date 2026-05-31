@@ -667,6 +667,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                     workers={workers}
                     onEdit={setEditingTaskAndOpen}
                     compact
+                    compactTitleLimit={30}
                     collapsibleCount={8}
                   />
                   <TaskLane
