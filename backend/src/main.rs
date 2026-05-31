@@ -6,7 +6,10 @@ mod workers;
 
 use anyhow::{anyhow, Context, Result};
 use axum::{
-    extract::{ConnectInfo, Path as AxumPath, Query, Request, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, Path as AxumPath, Query, Request, State,
+    },
     http::{header, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -256,6 +259,7 @@ async fn main() -> Result<()> {
         .route("/api/workers", get(list_workers).post(create_worker))
         .route("/api/workers/:id", get(get_worker).delete(delete_worker))
         .route("/api/workers/:id/events", get(worker_events))
+        .route("/api/workers/:id/events/ws", get(worker_events_ws))
         .route("/api/workers/:id/user-inputs", get(worker_user_inputs))
         .route("/api/workers/:id/tasks", get(worker_tasks))
         .route("/api/workers/:id/send", post(send_worker_message))
@@ -362,6 +366,10 @@ fn request_has_token(request: &Request, token: &str) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .is_some_and(|value| value == token)
+        || request
+            .uri()
+            .query()
+            .is_some_and(|query| query.split('&').any(|part| part == format!("token={token}")))
 }
 
 async fn task_api() -> Json<serde_json::Value> {
@@ -783,6 +791,58 @@ async fn worker_events(
         "ok": true,
         "data": state.workers.events(&id, limit).await.ok_or_else(|| ApiError::not_found(format!("worker {id} not found")))?,
     })))
+}
+
+async fn worker_events_ws(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<SessionEventsQuery>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let limit = query.limit.unwrap_or(50);
+    let receiver = state.workers.subscribe_events(&id).await?;
+    Ok(ws.on_upgrade(move |socket| worker_events_socket(socket, state, id, limit, receiver)))
+}
+
+async fn worker_events_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    id: String,
+    limit: usize,
+    mut receiver: tokio::sync::broadcast::Receiver<()>,
+) {
+    if send_worker_event_snapshot(&mut socket, &state, &id, limit).await.is_err() {
+        return;
+    }
+
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {
+            _ = receiver.recv() => {}
+            _ = ticker.tick() => {}
+        }
+        if send_worker_event_snapshot(&mut socket, &state, &id, limit).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn send_worker_event_snapshot(
+    socket: &mut WebSocket,
+    state: &AppState,
+    id: &str,
+    limit: usize,
+) -> Result<(), axum::Error> {
+    let events = state.workers.events(id, limit).await.unwrap_or_default();
+    let worker = state.workers.get(id).await;
+    let payload = json!({
+        "ok": true,
+        "data": {
+            "events": events,
+            "worker": worker,
+        },
+    });
+    socket.send(Message::Text(payload.to_string())).await
 }
 
 async fn worker_user_inputs(

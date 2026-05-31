@@ -16,6 +16,7 @@ use std::{
     },
 };
 use tokio::sync::RwLock;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const TASKTODO_SKILL_BOOTSTRAP_PROMPT: &str =
@@ -369,6 +370,11 @@ impl WorkerManager {
             .await
             .get(id)
             .map(|worker| worker.events(limit))
+    }
+
+    pub async fn subscribe_events(&self, id: &str) -> Result<broadcast::Receiver<()>> {
+        let worker = self.ensure_worker_running(id).await?;
+        Ok(worker.codex().subscribe_events())
     }
 
     pub async fn send(&self, id: &str, text: String) -> Result<()> {

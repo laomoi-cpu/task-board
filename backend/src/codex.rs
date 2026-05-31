@@ -12,6 +12,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::broadcast;
 
 pub struct CodexAppServer {
     session_id: Mutex<Option<String>>,
@@ -26,6 +27,7 @@ pub struct CodexAppServer {
     running: Arc<AtomicBool>,
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
     events: Mutex<VecDeque<Value>>,
+    event_tx: broadcast::Sender<()>,
     next_id: Mutex<u64>,
     resume_session_id: Option<String>,
     resume_session_path: Option<PathBuf>,
@@ -67,6 +69,7 @@ impl CodexAppServer {
             .stderr
             .take()
             .ok_or_else(|| anyhow!("codex app-server stderr unavailable"))?;
+        let (event_tx, _) = broadcast::channel(64);
 
         let server = Arc::new(Self {
             session_id: Mutex::new(resume_session_id.clone()),
@@ -81,6 +84,7 @@ impl CodexAppServer {
             running: Arc::new(AtomicBool::new(true)),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
+            event_tx,
             next_id: Mutex::new(1),
             resume_session_id,
             resume_session_path,
@@ -145,6 +149,10 @@ impl CodexAppServer {
             .skip(skip)
             .filter_map(render_event)
             .collect::<Vec<_>>()
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<()> {
+        self.event_tx.subscribe()
     }
 
     pub fn stop(&self) {
@@ -416,6 +424,7 @@ impl CodexAppServer {
         while events.len() > 500 {
             events.pop_front();
         }
+        let _ = self.event_tx.send(());
     }
 }
 
