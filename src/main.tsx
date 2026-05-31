@@ -180,6 +180,11 @@ type WorkerCreationJob = {
 
 type ProgressJob = Pick<AssignmentJob, "jobId" | "target" | "createWorktree" | "status" | "message" | "log" | "error">;
 
+type OperationProgress = {
+  title: string;
+  job: ProgressJob;
+};
+
 type CodexSession = {
   sessionId: string;
   cwd: string;
@@ -2296,6 +2301,56 @@ function WorkerDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   );
 }
 
+function OperationProgressDialog({ progress, onClose }: { progress: OperationProgress; onClose: () => void }) {
+  const running = progress.job.status === "running";
+  return (
+    <Modal
+      title={progress.title}
+      subtitle={`${progress.job.target || "worker"} · ${progress.job.message}`}
+      onClose={running ? () => {} : onClose}
+    >
+      {progress.job.error ? <StateBand icon={<AlertTriangle size={16} />} text={progress.job.error} tone="error" /> : null}
+      <div className="job-progress">
+        <div className={`job-status ${progress.job.status}`}>
+          <StatusDot status={running ? "working" : progress.job.status === "succeeded" ? "idle" : "attention"} />
+          <strong>{progress.job.message}</strong>
+        </div>
+        <pre className="job-log">{progress.job.log.length ? progress.job.log.join("\n") : "Waiting for backend..."}</pre>
+      </div>
+      <DialogActions>
+        <button onClick={onClose} disabled={running}>
+          {progress.job.status === "succeeded" ? "完成" : "关闭"}
+        </button>
+      </DialogActions>
+    </Modal>
+  );
+}
+
+function WorkerRebuildProgressDialog({ job, onClose }: { job: ProgressJob; onClose: () => void }) {
+  const running = job.status === "running";
+  return (
+    <Modal
+      title="重建 worktree"
+      subtitle={`${job.target || "worktree"} · ${job.message}`}
+      onClose={running ? () => {} : onClose}
+    >
+      {job.error ? <StateBand icon={<AlertTriangle size={16} />} text={job.error} tone="error" /> : null}
+      <div className="job-progress">
+        <div className={`job-status ${job.status}`}>
+          <StatusDot status={running ? "working" : job.status === "succeeded" ? "idle" : "attention"} />
+          <strong>{job.message}</strong>
+        </div>
+        <pre className="job-log">{job.log.length ? job.log.join("\n") : "Waiting for backend..."}</pre>
+      </div>
+      <DialogActions>
+        <button onClick={onClose} disabled={running}>
+          {job.status === "succeeded" ? "完成" : "关闭"}
+        </button>
+      </DialogActions>
+    </Modal>
+  );
+}
+
 function WorkerDetailDialog({
   worker,
   onClose,
@@ -2321,6 +2376,7 @@ function WorkerDetailDialog({
   const [userInputsOpen, setUserInputsOpen] = React.useState(false);
   const [allUserInputs, setAllUserInputs] = React.useState<string[]>([]);
   const [loadingUserInputs, setLoadingUserInputs] = React.useState(false);
+  const [operationProgress, setOperationProgress] = React.useState<OperationProgress | null>(null);
   const [rebuildJob, setRebuildJob] = React.useState<WorkerCreationJob | null>(null);
   const [model, setModel] = React.useState(worker.model || DEFAULT_CODEX_MODEL);
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
@@ -2572,14 +2628,57 @@ function WorkerDetailDialog({
 
   async function restartWorker() {
     setBusy(true);
+    setOperationProgress({
+      title: "重启 Codex",
+      job: {
+        jobId: `restart-${currentWorker.id}`,
+        target: currentWorker.name,
+        createWorktree: false,
+        status: "running",
+        message: "正在重启 Codex",
+        log: [
+          `worker: ${currentWorker.name}`,
+          `session: ${currentWorker.sessionId || currentWorker.activeSessionId || "未建立"}`,
+          "正在停止旧进程并恢复当前 session...",
+        ],
+      },
+    });
     try {
       const nextWorker = await api<Worker>(`/workers/${currentWorker.id}/restart`, { method: "POST" });
       setCurrentWorker(nextWorker);
       await refresh();
       onChanged();
+      setOperationProgress({
+        title: "重启 Codex",
+        job: {
+          jobId: `restart-${currentWorker.id}`,
+          target: currentWorker.name,
+          createWorktree: false,
+          status: "succeeded",
+          message: "重启完成",
+          log: [
+            `worker: ${nextWorker.name}`,
+            `pid: ${nextWorker.pid}`,
+            `session: ${nextWorker.sessionId || nextWorker.activeSessionId || "未建立"}`,
+          ],
+        },
+      });
       setError("");
     } catch (err) {
-      setError(String(err));
+      const message = String(err);
+      setOperationProgress({
+        title: "重启 Codex",
+        job: {
+          jobId: `restart-${currentWorker.id}`,
+          target: currentWorker.name,
+          createWorktree: false,
+          status: "failed",
+          message: "重启失败",
+          log: [`worker: ${currentWorker.name}`, message],
+          error: message,
+        },
+      });
+      setError(message);
     } finally {
       setBusy(false);
     }
@@ -2589,12 +2688,37 @@ function WorkerDetailDialog({
     if (!window.confirm(`确认重建 worker ${currentWorker.name} 的 worktree?`)) return;
     if (!window.confirm(`第二次确认：这会停止当前 Codex，并重置该 worker 的 worktree。确认继续？`)) return;
     setBusy(true);
+    setOperationProgress({
+      title: "重建 worktree",
+      job: {
+        jobId: `rebuild-${currentWorker.id}`,
+        target: currentWorker.name,
+        createWorktree: true,
+        status: "running",
+        message: "正在提交重建任务",
+        log: [`worker: ${currentWorker.name}`, `工作目录: ${currentWorker.workDir}`, "等待 backend 创建异步任务..."],
+      },
+    });
     try {
       const job = await api<WorkerCreationJob>(`/workers/${currentWorker.id}/rebuild-worktree`, { method: "POST" });
+      setOperationProgress(null);
       setRebuildJob(job);
       setError("");
     } catch (err) {
-      setError(String(err));
+      const message = String(err);
+      setOperationProgress({
+        title: "重建 worktree",
+        job: {
+          jobId: `rebuild-${currentWorker.id}`,
+          target: currentWorker.name,
+          createWorktree: true,
+          status: "failed",
+          message: "提交重建任务失败",
+          log: [`worker: ${currentWorker.name}`, message],
+          error: message,
+        },
+      });
+      setError(message);
       setBusy(false);
     }
   }
@@ -2948,10 +3072,18 @@ function WorkerDetailDialog({
       </footer>
     </Modal>
     {rebuildJob ? (
-      <AssignmentProgressDialog
+      <WorkerRebuildProgressDialog
         job={rebuildJob}
         onClose={() => {
           if (rebuildJob.status !== "running") setRebuildJob(null);
+        }}
+      />
+    ) : null}
+    {operationProgress ? (
+      <OperationProgressDialog
+        progress={operationProgress}
+        onClose={() => {
+          if (operationProgress.job.status !== "running") setOperationProgress(null);
         }}
       />
     ) : null}
