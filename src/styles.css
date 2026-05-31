@@ -1391,6 +1391,35 @@ button:disabled {
   color: #b91c1c !important;
 }
 
+.next-step-dialog {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+}
+
+.next-step-dialog > .form-grid {
+  gap: 10px;
+}
+
+.next-step-dialog .form-grid textarea[readonly] {
+  max-height: 180px;
+}
+
+.next-step-dialog .task-session-messages {
+  max-height: 180px;
+}
+
+.next-step-dialog .dialog-actions {
+  position: sticky;
+  bottom: -12px;
+  z-index: 2;
+  flex-wrap: wrap;
+  margin: 0 -12px -12px;
+  padding: 10px 12px;
+  border-top: 1px solid #dbe3ed;
+  background: #f8fafc;
+}
+
 .task-session-box {
   display: grid;
   gap: 8px;

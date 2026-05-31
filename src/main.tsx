@@ -2036,6 +2036,7 @@ function TaskNextStepDialog({
   return (
     <>
     <Modal title={`TASK-${task.id} 下一步`} subtitle={task.brief} onClose={onClose}>
+      <div className="next-step-dialog">
       {error ? <StateBand icon={<AlertTriangle size={16} />} text={error} tone="error" /> : null}
       <div className="form-grid">
         <label>
@@ -2141,6 +2142,7 @@ function TaskNextStepDialog({
           </>
         )}
       </DialogActions>
+      </div>
     </Modal>
     {historyOpen ? (
       <Modal title={`TASK-${task.id} 会话历史`} subtitle={task.sessionId || "无 session"} onClose={() => setHistoryOpen(false)} wide>
