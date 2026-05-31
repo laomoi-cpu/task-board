@@ -302,6 +302,57 @@ button:disabled {
   justify-content: flex-start;
 }
 
+.smart-worker-scope {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.smart-worker-scope > label {
+  display: grid;
+  gap: 5px;
+  color: #526174;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.smart-worker-scope select {
+  width: 100%;
+  height: 34px;
+  padding: 6px 8px;
+  border: 1px solid #cfd8e3;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #263244;
+}
+
+.smart-worker-picker {
+  display: grid;
+  gap: 6px;
+  max-height: 118px;
+  overflow: auto;
+  padding: 7px;
+  border: 1px solid #dbe3ed;
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.smart-worker-picker .inline-check {
+  min-height: 24px;
+}
+
+.smart-worker-picker span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smart-worker-picker small {
+  color: #65758a;
+  font-size: 12px;
+}
+
 .smart-interval input {
   width: 88px;
   height: 34px;

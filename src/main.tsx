@@ -989,21 +989,35 @@ function SmartControlPanel({
   const [autoMerge, setAutoMerge] = React.useState(false);
   const [autoClose, setAutoClose] = React.useState(false);
   const [intervalSeconds, setIntervalSeconds] = React.useState(15);
+  const [assignWorkerFilter, setAssignWorkerFilter] = React.useState<"all" | "selected">("all");
+  const [selectedAssignWorkerIds, setSelectedAssignWorkerIds] = React.useState<string[]>([]);
   const [running, setRunning] = React.useState(false);
   const [logs, setLogs] = React.useState<string[]>(() => loadSmartControlLogs());
   const cycleRunningRef = React.useRef(false);
-  const latestStateRef = React.useRef({ tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged });
+  const latestStateRef = React.useRef({
+    tasks,
+    workers,
+    autoAssign,
+    autoReview,
+    autoMerge,
+    autoClose,
+    assignWorkerFilter,
+    selectedAssignWorkerIds,
+    onChanged,
+  });
   const visibleLogs = logs.slice(-SMART_CONTROL_VISIBLE_LOG_LIMIT);
+  const assignScopeLabel =
+    assignWorkerFilter === "all" ? "全部 worker" : selectedAssignWorkerIds.length ? `${selectedAssignWorkerIds.length} 个 worker` : "未选择 worker";
   const options = React.useMemo(
     () =>
       [
-        autoAssign ? "自动分配任务" : "",
+        autoAssign ? `自动分配任务(${assignScopeLabel})` : "",
         autoReview ? "自动审核" : "",
         autoConfirm ? "自动确认(慎用)" : "",
         autoMerge ? "自动合并" : "",
         autoClose ? "自动关闭任务" : "",
       ].filter(Boolean),
-    [autoAssign, autoClose, autoConfirm, autoMerge, autoReview],
+    [assignScopeLabel, autoAssign, autoClose, autoConfirm, autoMerge, autoReview],
   );
 
   const appendLog = React.useCallback((message: string) => {
@@ -1015,8 +1029,18 @@ function SmartControlPanel({
   }, [logs]);
 
   React.useEffect(() => {
-    latestStateRef.current = { tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged };
-  }, [tasks, workers, autoAssign, autoReview, autoMerge, autoClose, onChanged]);
+    latestStateRef.current = {
+      tasks,
+      workers,
+      autoAssign,
+      autoReview,
+      autoMerge,
+      autoClose,
+      assignWorkerFilter,
+      selectedAssignWorkerIds,
+      onChanged,
+    };
+  }, [tasks, workers, autoAssign, autoReview, autoMerge, autoClose, assignWorkerFilter, selectedAssignWorkerIds, onChanged]);
 
   const runCycle = React.useCallback(async () => {
     if (cycleRunningRef.current) {
@@ -1081,7 +1105,11 @@ function SmartControlPanel({
 
       if (snapshot.autoAssign) {
         const claimableTasks = snapshot.tasks.filter((task) => task.status === TASK_STATUS_CLAIMABLE);
-        const freeWorkers = snapshot.workers.filter((worker) => isWorkerAssignableForNewTask(worker, snapshot.tasks));
+        const scopedWorkers =
+          snapshot.assignWorkerFilter === "selected"
+            ? snapshot.workers.filter((worker) => snapshot.selectedAssignWorkerIds.includes(worker.id))
+            : snapshot.workers;
+        const freeWorkers = scopedWorkers.filter((worker) => isWorkerAssignableForNewTask(worker, snapshot.tasks));
         const assignCount = Math.min(claimableTasks.length, freeWorkers.length);
         for (let index = 0; index < assignCount; index += 1) {
           const task = claimableTasks[index];
@@ -1098,6 +1126,9 @@ function SmartControlPanel({
           });
           actionCount += 1;
           appendLog(`TASK-${task.id} 已自动分配给 ${worker.name}`);
+        }
+        if (claimableTasks.length && snapshot.assignWorkerFilter === "selected" && !snapshot.selectedAssignWorkerIds.length) {
+          appendLog("存在待领取任务，但自动分配 worker 范围未选择任何 worker");
         }
         if (claimableTasks.length && !assignCount) {
           appendLog("存在待领取任务，但当前没有空闲且无关联任务的 worker");
@@ -1134,6 +1165,12 @@ function SmartControlPanel({
     });
   }
 
+  function toggleAssignWorker(workerId: string) {
+    setSelectedAssignWorkerIds((current) =>
+      current.includes(workerId) ? current.filter((id) => id !== workerId) : [...current, workerId],
+    );
+  }
+
   return (
     <section className="smart-control-panel" aria-label="智能总控">
       <div className="smart-control-options">
@@ -1145,6 +1182,30 @@ function SmartControlPanel({
           <input type="checkbox" checked={autoAssign} onChange={(event) => setAutoAssign(event.target.checked)} />
           <span>自动分配任务</span>
         </label>
+        <div className="smart-worker-scope">
+          <label>
+            <span>分配 worker 范围</span>
+            <select value={assignWorkerFilter} onChange={(event) => setAssignWorkerFilter(event.target.value as "all" | "selected")}>
+              <option value="all">全部 worker</option>
+              <option value="selected">指定 worker</option>
+            </select>
+          </label>
+          {assignWorkerFilter === "selected" ? (
+            <div className="smart-worker-picker">
+              {workers.map((worker) => (
+                <label className="inline-check" key={worker.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedAssignWorkerIds.includes(worker.id)}
+                    onChange={() => toggleAssignWorker(worker.id)}
+                  />
+                  <span>{worker.name}</span>
+                </label>
+              ))}
+              {!workers.length ? <small>暂无 worker</small> : null}
+            </div>
+          ) : null}
+        </div>
         <label className="inline-check">
           <input type="checkbox" checked={autoReview} onChange={(event) => setAutoReview(event.target.checked)} />
           <span>自动审核</span>
