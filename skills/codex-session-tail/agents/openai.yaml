@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Session Tail"
+  short_description: "Read recent message bodies from local Codex session logs."
+  default_prompt: "Use this skill to inspect the last messages for a Codex session id."
