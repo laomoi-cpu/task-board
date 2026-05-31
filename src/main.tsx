@@ -2882,7 +2882,7 @@ function WorkerDetailDialog({
               title={refreshMode === "websocket" ? "当前使用 WebSocket 推送" : "当前使用 5 秒轮询"}
             >
               <RefreshCw size={14} />
-              {refreshMode === "websocket" ? "WS推送" : "5秒轮询"}
+              {refreshMode === "websocket" ? "WS" : "轮询"}
             </button>
           </div>
         </div>

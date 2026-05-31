@@ -1873,7 +1873,7 @@ button:disabled {
 
 .terminal-controls {
   display: grid;
-  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) auto;
+  grid-template-columns: 340px minmax(0, 1fr) auto;
   align-items: stretch;
   gap: 8px;
   margin-top: 6px;
@@ -1881,28 +1881,32 @@ button:disabled {
 
 .composer-settings {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 104px;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  grid-template-rows: 32px 32px;
+  gap: 5px 8px;
   min-width: 0;
+  align-content: start;
 }
 
 .composer-settings label {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 
 .composer-settings span {
   color: #46566b;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 750;
+  line-height: 1;
 }
 
 .composer-settings input,
 .composer-settings select {
-  height: 31px;
-  padding: 6px 8px;
+  height: 32px;
+  padding: 4px 8px;
   font-family: var(--mono-font);
   font-size: 12px;
 }
@@ -1910,7 +1914,7 @@ button:disabled {
 .composer-settings-actions {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px;
+  grid-template-columns: minmax(0, 1fr) 74px;
   gap: 6px;
 }
 
@@ -1919,13 +1923,17 @@ button:disabled {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 30px;
+  gap: 5px;
+  min-height: 32px;
   border: 1px solid #cfd8e3;
   border-radius: 7px;
+  padding: 0 9px;
   background: #ffffff;
   color: #334155;
+  font-size: 12px;
   font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 .composer-open-dir:hover,
@@ -2368,7 +2376,8 @@ button:disabled {
 
   .composer-settings {
     grid-column: 1 / -1;
-    grid-template-columns: 1fr 82px;
+    grid-template-columns: minmax(0, 1fr) 96px;
+    grid-template-rows: 28px 28px;
     gap: 4px;
   }
 
@@ -2382,6 +2391,18 @@ button:disabled {
     height: 28px;
     padding: 4px 6px;
     font-size: 12px;
+  }
+
+  .composer-settings-actions {
+    grid-template-columns: minmax(0, 1fr) 58px;
+    gap: 4px;
+  }
+
+  .composer-open-dir,
+  .composer-refresh-mode {
+    min-height: 28px;
+    padding: 0 6px;
+    font-size: 11px;
   }
 
   .composer-input {
