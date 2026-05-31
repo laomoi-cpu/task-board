@@ -661,7 +661,14 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                     onEdit={setNextStepTask}
                     onOpenWorker={(worker) => setActiveView(worker.id)}
                   />
-                  <TaskLane title="待领取" tasks={claimableTasks} workers={workers} onEdit={setEditingTaskAndOpen} compact />
+                  <TaskLane
+                    title="待领取"
+                    tasks={claimableTasks}
+                    workers={workers}
+                    onEdit={setEditingTaskAndOpen}
+                    compact
+                    collapsibleCount={8}
+                  />
                   <TaskLane
                     title="草稿"
                     tasks={draftTasks}
@@ -669,6 +676,7 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                     onEdit={setEditingTaskAndOpen}
                     compact
                     compactTitleLimit={30}
+                    collapsibleCount={8}
                   />
                 </div>
                 <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
@@ -1194,6 +1202,7 @@ function TaskLane({
   onOpenWorker,
   compact = false,
   compactTitleLimit = 20,
+  collapsibleCount,
 }: {
   title: string;
   tasks: Task[];
@@ -1202,7 +1211,12 @@ function TaskLane({
   onOpenWorker?: (worker: Worker) => void;
   compact?: boolean;
   compactTitleLimit?: number;
+  collapsibleCount?: number;
 }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const canCollapse = typeof collapsibleCount === "number" && tasks.length > collapsibleCount;
+  const visibleTasks = canCollapse && !expanded ? tasks.slice(0, collapsibleCount) : tasks;
+
   return (
     <div className="task-lane">
       <header>
@@ -1210,7 +1224,7 @@ function TaskLane({
         <span>{tasks.length}</span>
       </header>
       <div className="task-stack">
-        {tasks.map((task) => (
+        {visibleTasks.map((task) => (
           <article
             className={`task-card ${compact ? "compact" : ""}`}
             key={task.id}
@@ -1254,6 +1268,11 @@ function TaskLane({
             ) : null}
           </article>
         ))}
+        {canCollapse ? (
+          <button className="task-lane-more" type="button" onClick={() => setExpanded((value) => !value)}>
+            {expanded ? "收起" : `更多 ${tasks.length - visibleTasks.length} 条`}
+          </button>
+        ) : null}
         {!tasks.length ? <div className="empty-row">暂无任务</div> : null}
       </div>
     </div>

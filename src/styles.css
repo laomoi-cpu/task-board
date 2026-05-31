@@ -698,6 +698,25 @@ button:disabled {
   display: block;
 }
 
+.task-lane-more {
+  width: 100%;
+  padding: 3px 0 1px;
+  border: 0;
+  background: transparent;
+  color: #2563eb;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.task-lane-more:hover,
+.task-lane-more:focus-visible {
+  color: #1d4ed8;
+  text-decoration: underline;
+  outline: none;
+}
+
 .task-card p {
   display: -webkit-box;
   margin: 8px 0 0;
