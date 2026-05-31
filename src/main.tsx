@@ -93,6 +93,16 @@ type Worker = {
   queuedMessages: string[];
 };
 
+type WorkerEventsPush = {
+  workerId: string;
+  sessionId?: string | null;
+  activeSessionId?: string | null;
+  events: string[];
+  worker?: Worker | null;
+};
+
+type WorkerRefreshMode = "websocket" | "polling";
+
 type WorkerTaskHistory = {
   id: number;
   brief: string;
@@ -396,6 +406,15 @@ async function openCodexResumeCmd(worker: Worker) {
 
 async function openWorkerDirectory(worker: Worker) {
   await invoke("open_work_dir", { workDir: worker.workDir });
+}
+
+function apiWebSocketUrl(path: string): string {
+  const base = activeApiBase.replace(/\/$/, "");
+  const url = new URL(`${base}${path}`);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const token = loadPairingConfig()?.token || activePairingConfig?.token || "";
+  if (token) url.searchParams.set("token", token);
+  return url.toString();
 }
 
 async function saveComposerAttachment(file: File, source: ComposerAttachment["source"]): Promise<ComposerAttachment> {
@@ -2307,6 +2326,7 @@ function WorkerDetailDialog({
   const [effort, setEffort] = React.useState(worker.effort || DEFAULT_CODEX_EFFORT);
   const [text, setText] = React.useState("");
   const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([]);
+  const [refreshMode, setRefreshMode] = React.useState<WorkerRefreshMode>("websocket");
   const [attachmentBusy, setAttachmentBusy] = React.useState(false);
   const [dragActive, setDragActive] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -2407,10 +2427,35 @@ function WorkerDetailDialog({
 
   React.useEffect(() => {
     if (!active) return;
+    if (refreshMode !== "polling") return;
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1000);
+    const timer = window.setInterval(() => void refresh(), 5000);
     return () => window.clearInterval(timer);
-  }, [active, refresh]);
+  }, [active, refresh, refreshMode]);
+
+  React.useEffect(() => {
+    if (!active || refreshMode !== "websocket") return;
+    const socket = new WebSocket(apiWebSocketUrl(`/workers/${worker.id}/events/ws?limit=${TERMINAL_FETCH_EVENT_LIMIT}`));
+    socket.onmessage = (event) => {
+      try {
+        const envelope = JSON.parse(String(event.data)) as ApiEnvelope<WorkerEventsPush>;
+        if (!envelope.ok) {
+          setError(envelope.error || "worker WebSocket 推送失败");
+          return;
+        }
+        if (envelope.data.workerId && envelope.data.workerId !== worker.id) return;
+        setEvents(capTerminalEvents(envelope.data.events ?? []));
+        if (envelope.data.worker) setCurrentWorker(envelope.data.worker);
+        setError("");
+      } catch (err) {
+        setError(String(err));
+      }
+    };
+    socket.onerror = () => {
+      setError("worker WebSocket 连接失败，可切换到 5 秒轮询");
+    };
+    return () => socket.close();
+  }, [active, refreshMode, worker.id]);
 
   React.useEffect(() => {
     if (!active) return;
@@ -2825,10 +2870,21 @@ function WorkerDetailDialog({
               ))}
             </select>
           </label>
-          <button className="composer-open-dir" type="button" onClick={() => void openWorkerDirectory(currentWorker).catch((err) => setError(String(err)))} disabled={busy}>
-            <FolderOpen size={14} />
-            打开工作目录
-          </button>
+          <div className="composer-settings-actions">
+            <button className="composer-open-dir" type="button" onClick={() => void openWorkerDirectory(currentWorker).catch((err) => setError(String(err)))} disabled={busy}>
+              <FolderOpen size={14} />
+              打开工作目录
+            </button>
+            <button
+              className={`composer-refresh-mode ${refreshMode}`}
+              type="button"
+              onClick={() => setRefreshMode((value) => (value === "websocket" ? "polling" : "websocket"))}
+              title={refreshMode === "websocket" ? "当前使用 WebSocket 推送" : "当前使用 5 秒轮询"}
+            >
+              <RefreshCw size={14} />
+              {refreshMode === "websocket" ? "WS推送" : "5秒轮询"}
+            </button>
+          </div>
         </div>
         <div
           className={`composer-dropzone ${dragActive ? "drag-active" : ""}`}

@@ -835,9 +835,18 @@ async fn send_worker_event_snapshot(
 ) -> Result<(), axum::Error> {
     let events = state.workers.events(id, limit).await.unwrap_or_default();
     let worker = state.workers.get(id).await;
+    let session_id = worker
+        .as_ref()
+        .and_then(|item| item.session_id.clone());
+    let active_session_id = worker
+        .as_ref()
+        .and_then(|item| item.active_session_id.clone());
     let payload = json!({
         "ok": true,
         "data": {
+            "workerId": id,
+            "sessionId": session_id,
+            "activeSessionId": active_session_id,
             "events": events,
             "worker": worker,
         },

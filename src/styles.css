@@ -1907,8 +1907,15 @@ button:disabled {
   font-size: 12px;
 }
 
-.composer-open-dir {
+.composer-settings-actions {
   grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px;
+  gap: 6px;
+}
+
+.composer-open-dir,
+.composer-refresh-mode {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1921,9 +1928,22 @@ button:disabled {
   font-weight: 750;
 }
 
-.composer-open-dir:hover {
+.composer-open-dir:hover,
+.composer-refresh-mode:hover {
   border-color: #9fb2c9;
   background: #f8fafc;
+}
+
+.composer-refresh-mode.websocket {
+  border-color: #8fd7c9;
+  background: #effbf8;
+  color: #08735f;
+}
+
+.composer-refresh-mode.polling {
+  border-color: #d8c27d;
+  background: #fff8e1;
+  color: #795a00;
 }
 
 .composer-dropzone {
