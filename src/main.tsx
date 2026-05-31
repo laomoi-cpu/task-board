@@ -680,11 +680,13 @@ function App({ onResetPairing }: { onResetPairing?: () => void }) {
                     collapsibleCount={8}
                   />
                 </div>
-                <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
               </>
             ) : (
               <CompletedTaskList workers={workers} onTotalChange={setCompletedTotal} />
             )}
+            <div hidden={taskBoardMode !== "active"}>
+              <SmartControlPanel tasks={tasks} workers={workers} onChanged={() => load(false)} />
+            </div>
           </section>
         </section>
         {workers.map((worker) => (
