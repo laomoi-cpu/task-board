@@ -2499,6 +2499,19 @@ function WorkerDetailDialog({
     }
   }
 
+  React.useEffect(() => {
+    if (!active) return;
+    const handleEscapeInterrupt = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat) return;
+      if (busy || currentWorker.status !== "working") return;
+      event.preventDefault();
+      event.stopPropagation();
+      void interrupt();
+    };
+    window.addEventListener("keydown", handleEscapeInterrupt, { capture: true });
+    return () => window.removeEventListener("keydown", handleEscapeInterrupt, { capture: true });
+  }, [active, busy, currentWorker.id, currentWorker.status]);
+
   async function openCmd() {
     if (!currentWorker.sessionId) return;
     setBusy(true);
