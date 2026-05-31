@@ -134,6 +134,10 @@ function formatLocalDateTime(value?: string | null): string {
   });
 }
 
+function capTerminalEvents(events: string[]): string[] {
+  return events.slice(-TERMINAL_MAX_RENDERED_EVENTS);
+}
+
 type AssignmentJobStatus = "running" | "succeeded" | "failed";
 
 type AssignmentJob = {
@@ -191,7 +195,8 @@ const PAIRING_STORAGE_KEY = "task-board.mobilePairing";
 const PUBLIC_PAIRING_URL_STORAGE_KEY = "task-board.publicPairingUrl";
 const SMART_CONTROL_LOG_STORAGE_KEY = "task-board.smartControl.logs";
 const SMART_CONTROL_VISIBLE_LOG_LIMIT = 300;
-const TERMINAL_VISIBLE_EVENT_LIMIT = 50;
+const TERMINAL_FETCH_EVENT_LIMIT = 50;
+const TERMINAL_MAX_RENDERED_EVENTS = 100;
 const API_BASES = importMeta.env?.VITE_TASK_BOARD_API
   ? [importMeta.env.VITE_TASK_BOARD_API]
   : ["http://127.0.0.1:8788/api", "http://127.0.0.1:8789/api"];
@@ -2288,7 +2293,7 @@ function WorkerDetailDialog({
   active?: boolean;
 }) {
   const [currentWorker, setCurrentWorker] = React.useState(worker);
-  const [events, setEvents] = React.useState<string[]>(worker.recentEvents ?? []);
+  const [events, setEvents] = React.useState<string[]>(() => capTerminalEvents(worker.recentEvents ?? []));
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [eventHistoryOpen, setEventHistoryOpen] = React.useState(false);
   const [eventHistoryLoading, setEventHistoryLoading] = React.useState(false);
@@ -2321,7 +2326,7 @@ function WorkerDetailDialog({
     () => [...allUserInputs.map((item) => ({ text: item })), ...queuedUserInputs],
     [allUserInputs, queuedUserInputs],
   );
-  const visibleEvents = events;
+  const visibleEvents = capTerminalEvents(events);
 
   React.useEffect(() => {
     setCurrentWorker(worker);
@@ -2363,10 +2368,10 @@ function WorkerDetailDialog({
 
   const refresh = React.useCallback(async () => {
     const [next, nextWorker] = await Promise.all([
-      api<string[]>(`/workers/${worker.id}/events?limit=${TERMINAL_VISIBLE_EVENT_LIMIT}`),
+      api<string[]>(`/workers/${worker.id}/events?limit=${TERMINAL_FETCH_EVENT_LIMIT}`),
       api<Worker>(`/workers/${worker.id}`),
     ]);
-    setEvents(next);
+    setEvents(capTerminalEvents(next));
     setCurrentWorker(nextWorker);
   }, [worker.id]);
 
@@ -2742,7 +2747,7 @@ function WorkerDetailDialog({
       ) : null}
       <div className="worker-session-layout">
         <div className="worker-events" ref={eventRef}>
-          {events.length >= TERMINAL_VISIBLE_EVENT_LIMIT ? (
+          {events.length >= TERMINAL_FETCH_EVENT_LIMIT ? (
             <button className="event-history-button" type="button" onClick={() => void openEventHistory()} disabled={eventHistoryLoading}>
               {eventHistoryLoading ? "正在读取历史" : "查看全部历史"}
             </button>
